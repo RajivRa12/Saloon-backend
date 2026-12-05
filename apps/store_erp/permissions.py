@@ -61,7 +61,7 @@ class IsStoreStaff(BasePermission):
         if (
             request.user.is_superuser or
             request.user.is_staff or
-            getattr(request.user, 'role', None) in [Role.MASTER_ADMIN, Role.STORE_ADMIN, 'ADMIN'] or
+            getattr(request.user, 'role', None) == Role.MASTER_ADMIN or
             getattr(request.user, 'email', '') in ['manager@nearbyme.com', 'admin@nearbyme.com']
         ):
             if not getattr(request.user, 'store_id', None):
@@ -73,10 +73,14 @@ class IsStoreStaff(BasePermission):
                         request.user.outlet = st.outlet
                         request.user.outlet_id = st.outlet_id
             return True
-        return bool(
-            request.user.role in [Role.STORE_ADMIN, Role.RECEPTIONIST, Role.THERAPIST, Role.BRAND_OWNER] and
-            request.user.store_id is not None
-        )
+        if request.user.role in [Role.STORE_ADMIN, Role.RECEPTIONIST, Role.BRAND_OWNER]:
+            if not getattr(request.user, 'store_id', None) and getattr(request.user, 'outlet', None):
+                st = request.user.outlet.legacy_stores.first()
+                if st:
+                    request.user.store = st
+                    request.user.store_id = st.id
+            return bool(request.user.store_id is not None or request.user.outlet_id is not None)
+        return False
 class IsOutletStaff(BasePermission):
     message = "You must be assigned to an Outlet to access the booking engine."
     def has_permission(self, request, view):
@@ -87,14 +91,14 @@ class IsOutletStaff(BasePermission):
         if request.user and request.user.is_authenticated and (
             request.user.is_superuser or
             request.user.is_staff or
-            request.user.role in [Role.MASTER_ADMIN, Role.STORE_ADMIN, 'ADMIN'] or
+            request.user.role == Role.MASTER_ADMIN or
             getattr(request.user, 'email', '') in ['manager@nearbyme.com', 'admin@nearbyme.com']
         ):
             return True
         return bool(
             request.user and
             request.user.is_authenticated and
-            request.user.role in [Role.STORE_ADMIN, Role.RECEPTIONIST, Role.THERAPIST, Role.BRAND_OWNER] and
+            request.user.role in [Role.STORE_ADMIN, Role.RECEPTIONIST, Role.BRAND_OWNER] and
             request.user.outlet_id is not None
         )
 class IsStoreManagerOrReceptionist(BasePermission):
@@ -107,7 +111,7 @@ class IsStoreManagerOrReceptionist(BasePermission):
         if request.user and request.user.is_authenticated and (
             request.user.is_superuser or
             request.user.is_staff or
-            request.user.role in [Role.MASTER_ADMIN, Role.STORE_ADMIN, 'ADMIN']
+            request.user.role == Role.MASTER_ADMIN
         ):
             return True
         return bool(

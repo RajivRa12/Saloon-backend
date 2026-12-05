@@ -37,9 +37,12 @@ class PublicStoreSerializer(serializers.ModelSerializer):
     review_count = serializers.SerializerMethodField()
     city = serializers.SerializerMethodField()
     zone = serializers.SerializerMethodField()
+    working_hours = serializers.SerializerMethodField()
+    starting_price = serializers.SerializerMethodField()
+    services = serializers.SerializerMethodField()
     class Meta:
         model = Store
-        fields = ['id', 'name', 'brand_name', 'business_type', 'address', 'location', 'contact_number', 'email', 'has_online_booking', 'working_hours', 'is_premium_listing', 'slug', 'avg_rating', 'review_count', 'city', 'zone']
+        fields = ['id', 'name', 'brand_name', 'business_type', 'address', 'location', 'contact_number', 'email', 'has_online_booking', 'working_hours', 'is_premium_listing', 'slug', 'avg_rating', 'review_count', 'city', 'zone', 'starting_price', 'services']
     def get_city(self, obj):
         if obj.outlet and obj.outlet.city:
             return obj.outlet.city.name
@@ -48,6 +51,14 @@ class PublicStoreSerializer(serializers.ModelSerializer):
         if obj.outlet and obj.outlet.zone:
             return obj.outlet.zone.name
         return None
+    def get_working_hours(self, obj):
+        wh = obj.working_hours if isinstance(obj.working_hours, dict) else {}
+        if wh:
+            return wh
+        if obj.outlet_id and obj.outlet and obj.outlet.opening_time and obj.outlet.closing_time:
+            span = f"{obj.outlet.opening_time.strftime('%H:%M')}-{obj.outlet.closing_time.strftime('%H:%M')}"
+            return {d: span for d in ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')}
+        return {}
     def get_has_online_booking(self, obj):
         return obj.outlet_id is not None
     def get_slug(self, obj):
@@ -62,6 +73,54 @@ class PublicStoreSerializer(serializers.ModelSerializer):
         return round(float(avg), 1) if avg is not None else None
     def get_review_count(self, obj):
         return Review.objects.filter(store=obj).count()
+    def _get_store_service_items(self, obj):
+        if obj.outlet_id and obj.outlet and obj.outlet.store_group_id:
+            from apps.core.models import StoreService
+            qs = StoreService.objects.filter(
+                store_group_id=obj.outlet.store_group_id,
+                is_active_in_store=True,
+            ).select_related('canonical_service__category')[:50]
+            if qs.exists():
+                return [
+                    {
+                        'id': str(s.id),
+                        'name': s.name,
+                        'category': (
+                            s.canonical_service.category.name
+                            if s.canonical_service and s.canonical_service.category
+                            else ''
+                        ),
+                        'duration_minutes': s.duration_min,
+                        'price': int((s.default_price_paise or 0) // 100),
+                        'description': '',
+                        'is_home_service_available': False,
+                    }
+                    for s in qs
+                ]
+        if obj.business_id:
+            qs = Service.objects.filter(
+                category__business_id=obj.business_id,
+                is_active=True,
+            ).select_related('category')[:50]
+            return [
+                {
+                    'id': str(s.id),
+                    'name': s.name,
+                    'category': s.category.name if s.category else '',
+                    'duration_minutes': s.duration_minutes,
+                    'price': int(s.price or 0),
+                    'description': '',
+                    'is_home_service_available': False,
+                }
+                for s in qs
+            ]
+        return []
+    def get_services(self, obj):
+        return self._get_store_service_items(obj)
+    def get_starting_price(self, obj):
+        items = self._get_store_service_items(obj)
+        prices = [it['price'] for it in items if it['price'] > 0]
+        return min(prices) if prices else 0
 class PublicServiceSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source='category.name', read_only=True)
     store_id = serializers.SerializerMethodField()
@@ -96,13 +155,30 @@ class PublicReviewSerializer(serializers.ModelSerializer):
         model = Review
         fields = ['id', 'rating', 'comment', 'customer_name', 'created_at']
 class CustomerProfileSerializer(serializers.ModelSerializer):
+    saved_addresses = serializers.ListField(child=serializers.DictField(), required=False)
+
     class Meta:
         model = User
-        fields = ['id', 'email', 'first_name', 'last_name', 'phone', 'loyalty_points', 'expo_push_token']
+        fields = ['id', 'email', 'first_name', 'last_name', 'phone', 'loyalty_points', 'expo_push_token', 'saved_addresses']
         read_only_fields = ['id', 'loyalty_points']
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        try:
+            crm = getattr(instance, 'crm_profile', None)
+            data['saved_addresses'] = crm.saved_addresses if crm and isinstance(crm.saved_addresses, list) else []
+        except Exception:
+            data['saved_addresses'] = []
+        return data
+
     def update(self, instance, validated_data):
+        addresses = validated_data.pop('saved_addresses', None)
         user = super().update(instance, validated_data)
+        if addresses is not None:
+            from apps.core.models import CustomerProfile
+            crm, _ = CustomerProfile.objects.get_or_create(user=user)
+            crm.saved_addresses = addresses
+            crm.save(update_fields=['saved_addresses'])
         full_name = (user.get_full_name() or user.first_name or '').strip()
         if full_name:
             from apps.core.models import GlobalCustomer, normalize_e164

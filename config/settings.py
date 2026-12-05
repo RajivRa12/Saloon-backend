@@ -4,8 +4,8 @@ import sys
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_INSECURE_SECRET = 'django-insecure-gcaz)x)()re4ubw+)qro1wx_ymnk%cx(&2=h2pbs$4y92v=qg^'
 SECRET_KEY = os.environ.get('SECRET_KEY', DEFAULT_INSECURE_SECRET)
-ENVIRONMENT = os.environ.get('ENVIRONMENT', 'development')
-DEBUG = os.environ.get('DEBUG', 'True' if ENVIRONMENT == 'development' else 'False').lower() in ('true', '1', 'yes')
+ENVIRONMENT = os.environ.get('ENVIRONMENT', 'production')
+DEBUG = os.environ.get('DEBUG', 'True' if 'runserver' in sys.argv else 'False').lower() in ('true', '1', 'yes')
 
 if not DEBUG and SECRET_KEY == DEFAULT_INSECURE_SECRET:
     import warnings
@@ -62,6 +62,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'apps.core.middleware.AdminNoCacheMiddleware',
 ]
 ROOT_URLCONF = 'config.urls'
 TEMPLATES = [
@@ -146,8 +147,12 @@ JAZZMIN_SETTINGS = {
     "welcome_sign": "Welcome to Nearbyme Staff & ERP Admin",
     "copyright": "Nearbyme Inc",
     "search_model": ["core.User", "core.Store"],
+    "site_logo": "img/nearbyme_logo.svg",
+    "login_logo": "img/nearbyme_logo.svg",
+    "site_icon": "img/nearbyme_logo.svg",
     "show_ui_builder": False,
     "custom_css": "css/custom_admin.css",
+    "custom_js": "js/custom_admin.js",
     "topmenu_links": [
         {"name": "Home",  "url": "admin:index", "permissions": ["auth.view_user"]},
         {"model": "core.User"},
@@ -157,8 +162,16 @@ JAZZMIN_SETTINGS = {
         "auth.user": "fas fa-user",
         "auth.Group": "fas fa-users",
         "core.Store": "fas fa-store",
+        "core.Outlet": "fas fa-store-alt",
+        "core.StoreGroup": "fas fa-building",
+        "core.Booking": "fas fa-calendar-check",
         "core.Service": "fas fa-cut",
+        "core.StoreService": "fas fa-cut",
         "core.Appointment": "fas fa-calendar-check",
+        "core.User": "fas fa-user-shield",
+        "core.Professional": "fas fa-user-tie",
+        "core.GlobalCustomer": "fas fa-users",
+        "core.Invoice": "fas fa-file-invoice-dollar",
     },
     "default_icon_parents": "fas fa-chevron-circle-right",
     "default_icon_children": "fas fa-circle",
@@ -219,8 +232,10 @@ CORS_ALLOWED_ORIGINS = [
     'https://therapist.sancharitribe.com',
     'https://os44ok800w8kkkkks4wwcs0s.93.127.185.74.sslip.io',
     'http://localhost:3000',
+    'http://localhost:4000',
     'http://localhost:8080',
     'http://127.0.0.1:3000',
+    'http://127.0.0.1:4000',
     'http://127.0.0.1:8000',
     'http://127.0.0.1:8080',
 ]

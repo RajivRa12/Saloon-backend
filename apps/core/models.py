@@ -98,7 +98,7 @@ class Store(models.Model):
     class Meta:
         ordering = ['-created_at']
     def __str__(self):
-        return f"{self.name} — {self.brand.name}"
+        return f"{self.name} — {self.brand.name}" if self.brand_id and self.brand else self.name
     def has_plan_feature(self, feature_name):
         """True only if this store has an active/trial subscription whose
         plan actually bundles the named add-on (e.g. 'includes_crm') — a
@@ -388,6 +388,7 @@ class InvoiceStatus(models.TextChoices):
     PAID = 'PAID', 'Paid'
     PARTIALLY_PAID = 'PARTIALLY_PAID', 'Partially Paid'
     REFUNDED = 'REFUNDED', 'Refunded'
+    CANCELLED = 'CANCELLED', 'Cancelled'
 class Invoice(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     invoice_number = models.CharField(max_length=50, unique=True)
@@ -887,6 +888,7 @@ class CustomerProfile(models.Model):
     skin_type = models.CharField(max_length=20, choices=SkinType.choices, blank=True, null=True)
     hair_type = models.CharField(max_length=20, choices=HairType.choices, blank=True, null=True)
     medical_notes = models.TextField(blank=True, null=True)
+    saved_addresses = models.JSONField(default=list, blank=True)
     churn_risk_score = models.IntegerField(default=0, help_text="AI calculated score 0-100")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -1111,6 +1113,8 @@ class TrainingCourse(models.Model):
     def __str__(self):
         return f"{self.title} (₹{self.price_paise / 100:.2f})"
 import re
+from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator, MaxValueValidator
 from django.utils import timezone
 def normalize_e164(phone: str) -> str:
     if not phone:
@@ -1122,6 +1126,14 @@ def normalize_e164(phone: str) -> str:
         else:
             cleaned = f"+{cleaned}"
     return cleaned
+
+
+def validate_e164_phone(value: str):
+    if not value:
+        return
+    digits = re.sub(r'\D', '', str(value))
+    if len(digits) < 7 or len(digits) > 15:
+        raise ValidationError("Enter a valid phone number (7 to 15 digits).")
 
 
 def resolve_customer_name(customer, fallback_phone=None) -> str:
@@ -1293,7 +1305,7 @@ class StoreGroup(SoftDeleteModel):
     name = models.CharField(max_length=255)
     legal_name = models.CharField(max_length=255, blank=True, null=True)
     owner_name = models.CharField(max_length=255)
-    owner_phone = models.CharField(max_length=20)
+    owner_phone = models.CharField(max_length=20, validators=[validate_e164_phone])
     owner_email = models.EmailField()
     gstin = models.CharField(max_length=15, blank=True, null=True, help_text="Validated 15-character GSTIN")
     pan = models.CharField(max_length=10, blank=True, null=True)
@@ -1358,10 +1370,14 @@ class Outlet(SoftDeleteModel):
     pincode = models.CharField(max_length=20)
     lat = models.DecimalField(max_digits=10, decimal_places=6, null=True, blank=True)
     lng = models.DecimalField(max_digits=10, decimal_places=6, null=True, blank=True)
-    phone = models.CharField(max_length=20)
+    phone = models.CharField(max_length=20, validators=[validate_e164_phone])
     opening_time = models.TimeField(null=True, blank=True)
     closing_time = models.TimeField(null=True, blank=True)
-    status = models.CharField(max_length=50, default='active')
+    status = models.CharField(
+        max_length=50,
+        choices=[('active', 'Active'), ('inactive', 'Inactive'), ('suspended', 'Suspended')],
+        default='active',
+    )
     invoice_prefix = models.CharField(max_length=10, unique=True, null=True, blank=True, help_text="Short code used as the prefix for this outlet's invoice numbers, e.g. 'BLR1'. Auto-derived from the name if left blank.")
     created_at = models.DateTimeField(auto_now_add=True)
     class Meta:
@@ -1525,9 +1541,16 @@ class StoreService(SoftDeleteModel):
     store_group = models.ForeignKey(StoreGroup, on_delete=models.CASCADE, related_name='store_services', help_text="Belongs to GROUP, not one outlet")
     canonical_service = models.ForeignKey(CanonicalService, on_delete=models.SET_NULL, null=True, blank=True, related_name='store_variants')
     name = models.CharField(max_length=200)
-    default_price_paise = models.BigIntegerField(help_text="Price stored strictly in integer paise")
-    duration_min = models.IntegerField()
-    deposit_percentage = models.PositiveSmallIntegerField(default=20, help_text="What percentage of the price a customer can pay online as a deposit, balance due at venue")
+    default_price_paise = models.BigIntegerField(
+        validators=[MinValueValidator(1)],
+        help_text="Price stored strictly in integer paise",
+    )
+    duration_min = models.IntegerField(validators=[MinValueValidator(1)])
+    deposit_percentage = models.PositiveSmallIntegerField(
+        default=20,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text="What percentage of the price a customer can pay online as a deposit, balance due at venue",
+    )
     is_active_in_store = models.BooleanField(default=True, help_text="Defaults TRUE immediately so store can bill same minute")
     marketplace_status = models.CharField(max_length=20, choices=StoreServiceMarketplaceStatus.choices, default=StoreServiceMarketplaceStatus.PENDING)
     submitted_at = models.DateTimeField(auto_now_add=True)
@@ -1563,7 +1586,7 @@ class Professional(SoftDeleteModel):
     user_account = models.ForeignKey('ProfessionalAccount', on_delete=models.SET_NULL, null=True, blank=True, related_name='professional_profiles', help_text="Nullable until the invited professional accepts. Points to the professional's global identity, not their store-login User.")
     display_name = models.CharField(max_length=255)
     display_role = models.CharField(max_length=100, blank=True, null=True, help_text="Free text, e.g. 'Senior Stylist'")
-    phone_e164 = models.CharField(max_length=20, null=True, blank=True, db_index=True)
+    phone_e164 = models.CharField(max_length=20, null=True, blank=True, db_index=True, validators=[validate_e164_phone])
     email = models.EmailField(null=True, blank=True)
     gender = models.CharField(max_length=50, null=True, blank=True)
     link_status = models.CharField(max_length=20, choices=ProfessionalLinkStatus.choices, default=ProfessionalLinkStatus.INVITED)
@@ -1963,7 +1986,7 @@ class CustomerStatus(models.TextChoices):
     DELETED = 'deleted', 'Deleted / Anonymized'
 class GlobalCustomer(SoftDeleteModel):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    phone_e164 = models.CharField(max_length=20, null=True, blank=True, db_index=True, help_text="Normalized E.164 phone identity key. Can be null for walk-ins.")
+    phone_e164 = models.CharField(max_length=20, null=True, blank=True, db_index=True, validators=[validate_e164_phone], help_text="Normalized E.164 phone identity key. Can be null for walk-ins.")
     name = models.CharField(max_length=255)
     email = models.EmailField(null=True, blank=True)
     date_of_birth = models.DateField(null=True, blank=True)
@@ -2182,7 +2205,7 @@ class ImpersonationSession(models.Model):
 class ProfessionalAccount(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.OneToOneField('User', on_delete=models.SET_NULL, null=True, blank=True, related_name='professional_account', help_text="Null until the professional accepts their invite and creates a login")
-    phone_e164 = models.CharField(max_length=20, null=True, blank=True, db_index=True)
+    phone_e164 = models.CharField(max_length=20, null=True, blank=True, db_index=True, validators=[validate_e164_phone])
     name = models.CharField(max_length=255)
     bio = models.TextField(blank=True, null=True)
     years_experience = models.PositiveIntegerField(default=0)

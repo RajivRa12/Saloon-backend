@@ -1071,17 +1071,19 @@ class DashboardViewSet(viewsets.ViewSet):
         walk_in_count = today_appointments.filter(source='WALK_IN').count()
         cancelled_count = today_appointments.filter(status=AppointmentStatus.CANCELLED).count()
 
-        inv_q = Q(created_at__date=today)
+        inv_scope_q = Q()
         if store and outlet:
-            inv_q &= (Q(store=store) | Q(outlet=outlet))
+            inv_scope_q &= (Q(store=store) | Q(outlet=outlet))
         elif store:
-            inv_q &= Q(store=store)
+            inv_scope_q &= Q(store=store)
         elif outlet:
-            inv_q &= Q(outlet=outlet)
-        today_invoices = Invoice.objects.filter(inv_q)
+            inv_scope_q &= Q(outlet=outlet)
+        else:
+            inv_scope_q = Q(pk__isnull=True)
+        today_invoices = Invoice.objects.filter(inv_scope_q & Q(created_at__date=today))
 
         revenue_today = Decimal(today_invoices.filter(status=InvoiceStatus.PAID).aggregate(Sum('grand_total_paise'))['grand_total_paise__sum'] or 0) / 100
-        pending_payments = Decimal(today_invoices.filter(status__in=[InvoiceStatus.UNPAID, InvoiceStatus.PARTIALLY_PAID]).aggregate(Sum('grand_total_paise'))['grand_total_paise__sum'] or 0) / 100
+        pending_payments = Decimal(Invoice.objects.filter(inv_scope_q & Q(status__in=[InvoiceStatus.UNPAID, InvoiceStatus.PARTIALLY_PAID])).aggregate(Sum('grand_total_paise'))['grand_total_paise__sum'] or 0) / 100
         today_tips = Tip.objects.filter(invoice__store=store, created_at__date=today).aggregate(Sum('amount'))['amount__sum'] or Decimal('0.00') if store else Decimal('0.00')
 
         # Staff attendance query: count any staff marked PRESENT/HALF_DAY today or currently clocked in
@@ -1925,7 +1927,7 @@ class CustomerCRMViewSet(viewsets.ModelViewSet):
 
         if store_q:
             return User.objects.filter(q_filter).filter(store_q).distinct().order_by('-date_joined')
-        return User.objects.filter(q_filter).order_by('-date_joined')
+        return User.objects.none()
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -1954,9 +1956,9 @@ class CustomerCRMViewSet(viewsets.ModelViewSet):
         else:
             email = f"guest_{_uuid.uuid4().hex[:8]}@guest.nearbyme.local"
 
-        store = getattr(request.user, 'store', None) or (request.user.outlet.legacy_stores.first() if getattr(request.user, 'outlet', None) else None) or Store.objects.first()
+        store = getattr(request.user, 'store', None) or (request.user.outlet.legacy_stores.first() if getattr(request.user, 'outlet', None) else None)
         outlet = getattr(request.user, 'outlet', None) or (store.outlet if store else None)
-        store_group = getattr(outlet, 'store_group', None) or getattr(store, 'store_group', None) or StoreGroup.objects.first()
+        store_group = getattr(outlet, 'store_group', None) or getattr(store, 'store_group', None)
         brand = getattr(store, 'brand', None) or getattr(request.user, 'brand', None)
 
         # Check existing user by phone or email
@@ -2347,9 +2349,12 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking = self.get_object()
         if booking.status != BookingStatus.CONFIRMED:
             return error_response(f"Cannot start a booking in status '{booking.status}'.", 400)
+        now = timezone.now()
         booking.status = BookingStatus.IN_SERVICE
+        if booking.actual_start_time is None:
+            booking.actual_start_time = now
         booking.save()
-        booking.slots.filter(status=AppointmentSlotStatus.SCHEDULED).update(status=AppointmentSlotStatus.STARTED)
+        booking.slots.filter(status=AppointmentSlotStatus.SCHEDULED).update(status=AppointmentSlotStatus.STARTED, actual_start_time=now)
         booking.refresh_from_db()
         return success_response(BookingSerializer(booking).data, "Booking marked in-service")
     @action(detail=True, methods=['post'])
@@ -2357,9 +2362,12 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking = self.get_object()
         if booking.status != BookingStatus.IN_SERVICE:
             return error_response(f"Cannot complete a booking in status '{booking.status}'.", 400)
+        now = timezone.now()
         booking.status = BookingStatus.COMPLETED
+        if booking.actual_end_time is None:
+            booking.actual_end_time = now
         booking.save()
-        booking.slots.exclude(status=AppointmentSlotStatus.CANCELLED).update(status=AppointmentSlotStatus.DONE)
+        booking.slots.exclude(status=AppointmentSlotStatus.CANCELLED).update(status=AppointmentSlotStatus.DONE, actual_end_time=now)
         booking.refresh_from_db()
         _record_platform_commission(booking)
         return success_response(BookingSerializer(booking).data, "Booking completed")
@@ -2974,12 +2982,26 @@ class MeView(APIView):
         serializer.save()
         return success_response(serializer.data, "Profile updated")
 class BrandStoresView(APIView):
-    """Lets a Brand Owner list every store under their brand, before they've
-    picked one to work in (so it can't depend on IsStoreStaff's store_id check)."""
-    permission_classes = [IsAuthenticated, IsBrandOwner]
+    """Lets a Brand Owner or Store Admin list stores/outlets they belong to."""
+    permission_classes = [IsAuthenticated, IsErpUser]
     def get(self, request):
         from apps.core.models import Store
-        stores = Store.objects.filter(brand_id=request.user.brand_id).order_by('name')
+        if request.user.brand_id:
+            stores = Store.objects.filter(brand_id=request.user.brand_id).order_by('name')
+        elif request.user.store_id:
+            stores = Store.objects.filter(id=request.user.store_id)
+        elif getattr(request.user, 'outlet', None):
+            stores = request.user.outlet.legacy_stores.all()
+            if not stores.exists():
+                outlet = request.user.outlet
+                return success_response([{
+                    "id": str(outlet.id),
+                    "name": outlet.name,
+                    "status": outlet.status,
+                    "address": outlet.address_line,
+                }])
+        else:
+            stores = Store.objects.none()
         return success_response([
             {
                 "id": s.id,
@@ -3005,17 +3027,48 @@ class ChangePasswordView(APIView):
         return success_response(None, "Password changed")
 class StoreProfileView(APIView):
     permission_classes = [IsAuthenticated, IsStoreManagerOrReceptionist]
+    def _resolve_store(self, request):
+        store = getattr(request.user, 'store', None)
+        if not store and getattr(request.user, 'outlet', None):
+            store = request.user.outlet.legacy_stores.first()
+        return store
     def get(self, request):
-        if not request.user.store_id:
-            return error_response("You are not assigned to a store", 404)
-        return success_response(StoreProfileSerializer(request.user.store).data)
+        store = self._resolve_store(request)
+        if store:
+            return success_response(StoreProfileSerializer(store).data)
+        outlet = getattr(request.user, 'outlet', None)
+        if outlet:
+            return success_response({
+                "id": str(outlet.id),
+                "name": outlet.name,
+                "store_code": outlet.invoice_prefix or "",
+                "contact_number": outlet.phone or "",
+                "email": getattr(outlet.store_group, 'owner_email', '') if outlet.store_group else '',
+                "gst_number": getattr(outlet.store_group, 'gstin', '') if outlet.store_group else '',
+                "address": outlet.address_line or "",
+                "currency": "INR",
+                "timezone": "Asia/Kolkata",
+                "working_hours": {},
+            })
+        return error_response("You are not assigned to a store", 404)
     def patch(self, request):
-        if not request.user.store_id:
-            return error_response("You are not assigned to a store", 404)
-        serializer = StoreProfileSerializer(request.user.store, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
-        return success_response(serializer.data, "Store profile updated")
+        store = self._resolve_store(request)
+        if store:
+            serializer = StoreProfileSerializer(store, data=request.data, partial=True)
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+            return success_response(serializer.data, "Store profile updated")
+        outlet = getattr(request.user, 'outlet', None)
+        if outlet:
+            if 'name' in request.data and str(request.data['name']).strip():
+                outlet.name = str(request.data['name']).strip()
+            if 'contact_number' in request.data:
+                outlet.phone = str(request.data['contact_number']).strip()
+            if 'address' in request.data:
+                outlet.address_line = str(request.data['address']).strip()
+            outlet.save()
+            return self.get(request)
+        return error_response("You are not assigned to a store", 404)
 from apps.core.models import Announcement, Conversation, ChatMessage
 from .serializers import AnnouncementSerializer, StoreConversationSerializer, StoreChatMessageSerializer
 class AnnouncementViewSet(viewsets.ModelViewSet):

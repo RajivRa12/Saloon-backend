@@ -275,3 +275,49 @@ label {
     background-color: #1e293b !important;
     border-color: #1e293b !important;
 }
+
+
+/* ==========================================================================
+   QA Audit Fixes: Alert Contrast, Login Consistency, Mobile Overflow & Text Wrap
+   ========================================================================== */
+.alert-success a {
+    color: #064e3b !important;
+    font-weight: 700 !important;
+    text-decoration: underline !important;
+}
+
+.login-box .form-control {
+    height: 44px !important;
+    font-size: 15px !important;
+    color: #0f172a !important;
+}
+
+.login-box .btn[type="submit"] {
+    min-height: 44px !important;
+}
+
+@media (max-width: 576px) {
+    .login-box {
+        padding: 0 16px !important;
+        width: 100% !important;
+    }
+    .content .card-body {
+        overflow-x: auto !important;
+    }
+    .navbar-search-block,
+    .main-header form.form-inline {
+        max-width: 120px !important;
+    }
+}
+
+.main-sidebar .nav-header,
+.main-sidebar .user-panel .info a {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.timeline .timeline-header {
+    word-break: normal !important;
+    overflow-wrap: break-word !important;
+}

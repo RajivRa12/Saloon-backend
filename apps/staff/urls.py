@@ -62,5 +62,6 @@ urlpatterns = [
     path('stats/', StaffStatsView.as_view(), name='staff-stats'),
     path('settings/', TherapistSettingsView.as_view(), name='staff-settings'),
     path('ai-suggestions/', AIDailySuggestionView.as_view(), name='staff-ai-suggestions'),
+    path('clients/', StaffCustomerCRMViewSet.as_view({'get': 'list'}), name='staff-clients'),
     path('customer-crm/<int:pk>/ai_recommendations/', CustomerAIRecommendationView.as_view(), name='staff-customer-ai'),
 ]

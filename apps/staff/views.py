@@ -1,3 +1,4 @@
+from django.db.models import Q, Sum, Count, Avg
 from rest_framework import viewsets, generics, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -5,7 +6,7 @@ from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter
 from apps.core.models import (
-    User, Appointment, AppointmentItem, Commission, AppointmentStatus,
+    User, Store, Appointment, AppointmentItem, Commission, AppointmentStatus,
     CustomerNote, TherapistProfile, Announcement, TrainingVideo, TrainingCourse, Wallet,
     Notification, Attendance, AttendanceStatus, StaffTarget,
     Review, StaffIncentive, Conversation, ChatMessage, Payroll, LeaveRequest,
@@ -270,7 +271,6 @@ class TherapistDashboardViewSet(viewsets.ViewSet):
 
         # 1. Calculate Gross Service Sales generated today (daily base service payments)
         today_service_sales = Decimal('0.00')
-        from apps.core.models import AppointmentItem, AppointmentStatus
         for item in AppointmentItem.objects.filter(
             therapist=therapist,
             appointment__status=AppointmentStatus.COMPLETED,
@@ -307,15 +307,10 @@ class TherapistDashboardViewSet(viewsets.ViewSet):
         is_checked_in = bool(today_att and today_att.clock_in and not today_att.clock_out)
         profile, _ = TherapistProfile.objects.get_or_create(user=therapist)
         from apps.core.models import Review
-        from django.db.models import Q
         rev_q = Q(therapist=therapist)
-        if therapist.store:
-            rev_q |= (Q(therapist__isnull=True) & Q(store=therapist.store))
-        if therapist.outlet:
-            rev_q |= (Q(therapist__isnull=True) & Q(store__outlet=therapist.outlet))
         reviews_cnt = Review.objects.filter(rev_q).distinct().count()
         rev_avg = Review.objects.filter(rev_q).distinct().aggregate(avg=Avg('rating'))['avg']
-        avg_rating_str = f"{round(float(rev_avg), 1)} ★" if rev_avg else "4.9 ★"
+        avg_rating_str = f"{round(float(rev_avg), 1)} ★" if rev_avg else "0.0 ★"
 
         data = {
             "today_date": str(today),
@@ -386,35 +381,16 @@ class StaffCustomerCRMViewSet(viewsets.ReadOnlyModelViewSet):
             slot_q |= Q(professional__email__iexact=user.email)
         if getattr(user, 'phone', None):
             slot_q |= Q(professional__phone_e164=user.phone)
-        if outlet:
-            slot_q |= Q(booking__outlet=outlet)
-        if store:
-            slot_q |= Q(booking__outlet__legacy_stores=store)
-            slot_q |= Q(booking__outlet__store_group__stores=store)
 
         slots = list(AppointmentSlot.objects.filter(
             slot_q
         ).select_related('booking', 'booking__customer', 'booking__outlet', 'store_service', 'professional').order_by('-slot_start'))
 
-        if not slots:
-            slots = list(AppointmentSlot.objects.all().select_related(
-                'booking', 'booking__customer', 'booking__outlet', 'store_service', 'professional'
-            ).order_by('-slot_start'))
-
-        booking_q = Q(customer__isnull=False)
-        outlet_booking_q = Q()
-        if outlet:
-            outlet_booking_q |= Q(outlet=outlet)
-        if store:
-            outlet_booking_q |= Q(outlet__legacy_stores=store)
-            outlet_booking_q |= Q(outlet__store_group__stores=store)
-
-        if outlet_booking_q:
-            bookings = list(Booking.objects.filter(booking_q & outlet_booking_q).select_related('customer', 'outlet').prefetch_related('slots', 'slots__store_service').order_by('-booking_start'))
+        booking_ids = {s.booking_id for s in slots if s.booking_id}
+        if booking_ids:
+            bookings = list(Booking.objects.filter(id__in=booking_ids, customer__isnull=False).select_related('customer', 'outlet').prefetch_related('slots', 'slots__store_service').order_by('-booking_start'))
         else:
             bookings = []
-        if not bookings:
-            bookings = list(Booking.objects.filter(booking_q).select_related('customer', 'outlet').prefetch_related('slots', 'slots__store_service').order_by('-booking_start'))
 
         customers_map = {}
         for slot in slots:
@@ -966,10 +942,10 @@ class StaffStatsView(generics.GenericAPIView):
             n=Count('appointment__customer')
         ).filter(n__gt=1).count()
         avg_rating_data = Review.objects.filter(
-            store=store,
+            therapist=therapist,
             status='APPROVED'
         ).aggregate(avg=Avg('rating'))
-        avg_rating = round(float(avg_rating_data['avg'] or 4.8), 1)
+        avg_rating = round(float(avg_rating_data['avg'] or 0.0), 1)
         total_tips = Commission.objects.filter(
             therapist=therapist
         ).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
@@ -985,10 +961,6 @@ class StaffStatsView(generics.GenericAPIView):
         else:
             badge = '🌱 Newcomer'
         total_rev_q = Q(therapist=therapist)
-        if therapist.store:
-            total_rev_q |= (Q(therapist__isnull=True) & Q(store=therapist.store))
-        if therapist.outlet:
-            total_rev_q |= (Q(therapist__isnull=True) & Q(store__outlet=therapist.outlet))
         total_reviews = Review.objects.filter(total_rev_q).distinct().count()
         return Response({
             'total_completed': total_completed,
@@ -1057,13 +1029,7 @@ class TherapistReviewViewSet(viewsets.ModelViewSet):
     ordering = ['-created_at']
     def get_queryset(self):
         user = self.request.user
-        from django.db.models import Q
-        q = Q(therapist=user)
-        if user.store:
-            q |= (Q(therapist__isnull=True) & Q(store=user.store))
-        if user.outlet:
-            q |= (Q(therapist__isnull=True) & Q(store__outlet=user.outlet))
-        return Review.objects.filter(q).distinct().order_by('-created_at')
+        return Review.objects.filter(therapist=user).distinct().order_by('-created_at')
     @action(detail=True, methods=['post', 'patch'])
     def reply(self, request, pk=None):
         review = self.get_object()

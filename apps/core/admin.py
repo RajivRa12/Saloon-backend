@@ -1,7 +1,9 @@
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin
+from django.contrib.auth.forms import UserCreationForm
 from django.utils import timezone
+from django.utils.crypto import get_random_string
 from .models import (
     User, Brand, Store, Business,
     PlatformSettings, Coupon,
@@ -32,8 +34,49 @@ from .models import (
 admin.site.site_header = "NearByMe Master Admin Panel (Phase 1 | v2)"
 admin.site.site_title = "NearByMe Master Admin"
 admin.site.index_title = "Platform Operations & Governance Portal"
+
+
+def _fmt_paise(val):
+    if val is None:
+        return "—"
+    return f"₹{val / 100:,.2f}"
+class CustomUserCreationForm(UserCreationForm):
+    password1 = forms.CharField(
+        label="Password",
+        strip=False,
+        required=False,
+        widget=forms.PasswordInput(attrs={"autocomplete": "new-password"}),
+        help_text="Enter a password for this email account, or leave blank to auto-generate a secure temporary password.",
+    )
+    password2 = forms.CharField(
+        label="Password confirmation",
+        strip=False,
+        required=False,
+        widget=forms.PasswordInput(attrs={"autocomplete": "new-password"}),
+        help_text="Enter the same password as before, for verification.",
+    )
+
+    class Meta:
+        model = User
+        fields = ("email", "first_name", "last_name", "role", "brand", "store", "outlet")
+
+    def clean(self):
+        cleaned_data = super().clean()
+        p1 = cleaned_data.get("password1")
+        p2 = cleaned_data.get("password2")
+        if not p1 and not p2:
+            generated = get_random_string(12)
+            cleaned_data["password1"] = generated
+            cleaned_data["password2"] = generated
+            self._generated_password = generated
+        else:
+            self._generated_password = None
+        return cleaned_data
+
+
 class CustomUserAdmin(UserAdmin):
     model = User
+    add_form = CustomUserCreationForm
     fieldsets = (
         (None, {'fields': ('email', 'password')}),
         ('Personal info', {'fields': ('first_name', 'last_name', 'phone')}),
@@ -51,6 +94,15 @@ class CustomUserAdmin(UserAdmin):
     list_filter = ('role', 'is_staff', 'is_superuser', 'is_active', 'brand', 'store', 'outlet')
     search_fields = ('email', 'first_name', 'last_name')
     ordering = ('email',)
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        gen_pw = getattr(form, "_generated_password", None)
+        if gen_pw and not change:
+            messages.info(
+                request,
+                f"Auto-generated temporary password for {obj.email}: {gen_pw} (share securely with the user).",
+            )
 @admin.register(Business)
 class BusinessAdmin(admin.ModelAdmin):
     list_display = ('name', 'business_type', 'email', 'phone', 'city', 'state', 'status', 'created_at')
@@ -187,12 +239,20 @@ class SlotHoldAdmin(admin.ModelAdmin):
     ordering = ('-created_at',)
 @admin.register(OnlinePayment)
 class OnlinePaymentAdmin(admin.ModelAdmin):
-    list_display = ('gateway_order_id', 'store_service', 'payment_type', 'amount_paise', 'total_amount_paise', 'status', 'booking', 'customer', 'confirmed_at', 'created_at')
+    list_display = ('gateway_order_id', 'store_service', 'payment_type', 'amount_display', 'total_amount_display', 'status', 'booking', 'customer', 'confirmed_at', 'created_at')
     list_filter = ('status', 'gateway')
     search_fields = ('gateway_order_id', 'gateway_payment_id', 'customer__name', 'customer__phone_e164')
     autocomplete_fields = ('store_service', 'booking', 'customer')
     readonly_fields = ('id', 'confirmed_at', 'created_at', 'updated_at')
     ordering = ('-created_at',)
+
+    @admin.display(description="Amount (₹)", ordering="amount_paise")
+    def amount_display(self, obj):
+        return _fmt_paise(obj.amount_paise)
+
+    @admin.display(description="Total (₹)", ordering="total_amount_paise")
+    def total_amount_display(self, obj):
+        return _fmt_paise(obj.total_amount_paise)
 # PlatformSubscriptionPlan, PlatformInvoice, PlatformCommissionLedger removed from admin panel per Issue cleanup
 @admin.register(StoreSubscription)
 class StoreSubscriptionAdmin(admin.ModelAdmin):
@@ -204,19 +264,35 @@ class StoreSubscriptionAdmin(admin.ModelAdmin):
     ordering = ('-created_at',)
 @admin.register(AdCampaign)
 class AdCampaignAdmin(admin.ModelAdmin):
-    list_display = ('title', 'store', 'placement', 'status', 'start_date', 'end_date', 'budget_paise', 'created_at')
+    list_display = ('title', 'store', 'placement', 'status', 'start_date', 'end_date', 'budget_display', 'created_at')
     list_filter = ('placement', 'status')
     list_editable = ('status',)
     search_fields = ('title', 'store__name')
     autocomplete_fields = ('store',)
     ordering = ('-created_at',)
+
+    @admin.display(description="Budget (₹)", ordering="budget_paise")
+    def budget_display(self, obj):
+        return _fmt_paise(obj.budget_paise)
 @admin.register(PaymentGatewayRevenue)
 class PaymentGatewayRevenueAdmin(admin.ModelAdmin):
-    list_display = ('gateway', 'period_month', 'store', 'gross_volume_paise', 'gateway_fee_paise', 'net_revenue_paise', 'created_at')
+    list_display = ('gateway', 'period_month', 'store', 'gross_volume_display', 'gateway_fee_display', 'net_revenue_display', 'created_at')
     list_filter = ('gateway',)
     search_fields = ('store__name', 'period_month', 'notes')
     autocomplete_fields = ('store',)
     ordering = ('-created_at',)
+
+    @admin.display(description="Gross Volume (₹)", ordering="gross_volume_paise")
+    def gross_volume_display(self, obj):
+        return _fmt_paise(obj.gross_volume_paise)
+
+    @admin.display(description="Gateway Fee (₹)", ordering="gateway_fee_paise")
+    def gateway_fee_display(self, obj):
+        return _fmt_paise(obj.gateway_fee_paise)
+
+    @admin.display(description="Net Revenue (₹)", ordering="net_revenue_paise")
+    def net_revenue_display(self, obj):
+        return _fmt_paise(obj.net_revenue_paise)
 # InsurancePartner, MarketplaceProduct, TrainingCourse removed from admin panel per Issue cleanup
 @admin.register(PlatformSettings)
 class PlatformSettingsAdmin(admin.ModelAdmin):
@@ -311,15 +387,22 @@ class StaffAvailabilityAdmin(admin.ModelAdmin):
 # Legacy Appointments (Old Archive) and Appointment items removed from admin panel per Issue cleanup
 @admin.register(Invoice)
 class InvoiceAdmin(admin.ModelAdmin):
-    list_display = ('invoice_number', 'store', 'outlet', 'grand_total_paise', 'status', 'finalised_at', 'created_at')
-    list_filter = ('status', 'store', 'outlet')
+    list_display = ('invoice_number', 'store', 'outlet', 'grand_total_display', 'status', 'finalised_at', 'created_at')
+    list_filter = ('status', 'store', 'outlet', 'created_at')
     search_fields = ('invoice_number', 'customer__email')
-    date_hierarchy = 'created_at'
     readonly_fields = ('finalised_at',)
+
+    @admin.display(description="Grand Total (₹)", ordering="grand_total_paise")
+    def grand_total_display(self, obj):
+        return _fmt_paise(obj.grand_total_paise)
 @admin.register(Payment)
 class PaymentAdmin(admin.ModelAdmin):
-    list_display = ('invoice', 'method', 'amount_paise', 'created_at')
+    list_display = ('invoice', 'method', 'amount_display', 'created_at')
     list_filter = ('method',)
+
+    @admin.display(description="Amount (₹)", ordering="amount_paise")
+    def amount_display(self, obj):
+        return _fmt_paise(obj.amount_paise)
 @admin.register(MembershipTier)
 class MembershipTierAdmin(admin.ModelAdmin):
     list_display = ('name', 'tier_type', 'store', 'price', 'discount_percentage', 'duration_days', 'is_active', 'created_at')
@@ -339,7 +422,7 @@ class StaffIncentiveAdmin(admin.ModelAdmin):
     search_fields = ('title', 'staff__email')
 @admin.register(InternalUser)
 class InternalUserAdmin(admin.ModelAdmin):
-    list_display = ('name', 'email', 'phone', 'role', 'is_active', 'last_login_at')
+    list_display = ('email', 'name', 'phone', 'role', 'is_active', 'last_login_at')
     list_filter = ('role', 'is_active')
     search_fields = ('name', 'email', 'phone')
     readonly_fields = ('deleted_at',)
@@ -355,10 +438,14 @@ class ZoneAdmin(admin.ModelAdmin):
     search_fields = ('name', 'city__name')
 @admin.register(Plan)
 class PlanAdmin(admin.ModelAdmin):
-    list_display = ('name', 'price_paise', 'billing_period', 'outlet_limit', 'professional_limit', 'is_active')
+    list_display = ('name', 'price_display', 'billing_period', 'outlet_limit', 'professional_limit', 'is_active')
     list_filter = ('is_active', 'billing_period')
     search_fields = ('name',)
     readonly_fields = ('deleted_at',)
+
+    @admin.display(description="Price (₹)", ordering="price_paise")
+    def price_display(self, obj):
+        return _fmt_paise(obj.price_paise)
 @admin.register(AccessCode)
 class AccessCodeAdmin(admin.ModelAdmin):
     list_display = ('code', 'plan', 'duration_days', 'max_redemptions', 'redemption_count', 'status', 'expires_at')
@@ -609,6 +696,51 @@ class OutletAdmin(admin.ModelAdmin):
         'status',
         'invoice_prefix',
     )
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        # Ensure Legacy Business/Brand/Store and StorePublicProfile stay bridged for StoreAdmin & CustomerWeb
+        try:
+            from apps.core.models import Business, Brand, Store, StorePublicProfile
+            from django.utils.text import slugify
+            if not obj.legacy_stores.exists():
+                sg = obj.store_group
+                biz, _ = Business.objects.get_or_create(
+                    name=sg.name,
+                    defaults={
+                        'business_type': getattr(sg, 'business_type', 'SALON') or 'SALON',
+                        'owner_email': getattr(sg, 'owner_email', '') or '',
+                        'owner_phone': getattr(sg, 'owner_phone', '') or '',
+                        'city': obj.city.name if obj.city else 'Bengaluru',
+                        'state': obj.city.state if obj.city else 'Karnataka',
+                        'status': 'ACTIVE',
+                    },
+                )
+                brand, _ = Brand.objects.get_or_create(
+                    business=biz,
+                    name=sg.name,
+                    defaults={'status': 'ACTIVE'},
+                )
+                store = Store.objects.create(
+                    business=biz,
+                    brand=brand,
+                    store_group=sg,
+                    outlet=obj,
+                    name=obj.name,
+                    contact_number=obj.phone or '',
+                    address=obj.address_line or '',
+                    status='ACTIVE' if str(obj.status).lower() == 'active' else 'INACTIVE',
+                )
+                base_slug = slugify(obj.name) or f"store-{store.id}"
+                slug = base_slug
+                if StorePublicProfile.objects.filter(slug=slug).exists():
+                    slug = f"{base_slug}-{store.id}"
+                StorePublicProfile.objects.get_or_create(
+                    store=store,
+                    defaults={'slug': slug, 'is_microsite_live': True, 'marketplace_public': False},
+                )
+        except Exception:
+            pass
+
     inlines = [
         OutletBookingInline, OutletStaffInline, OutletAppointmentInline, OutletInvoiceInline,
         OutletProductInline, OutletVendorInline, OutletPurchaseOrderInline,
@@ -619,11 +751,15 @@ class OutletAdmin(admin.ModelAdmin):
 # Master Service Categories and Canonical services removed from admin panel per Issue cleanup
 @admin.register(StoreService)
 class StoreServiceAdmin(admin.ModelAdmin):
-    list_display = ('name', 'store_group', 'canonical_service', 'default_price_paise', 'deposit_percentage', 'duration_min', 'is_active_in_store', 'marketplace_status', 'submitted_at')
+    list_display = ('name', 'store_group', 'canonical_service', 'default_price_display', 'deposit_percentage', 'duration_min', 'is_active_in_store', 'marketplace_status', 'submitted_at')
     list_filter = ('marketplace_status', 'is_active_in_store')
     list_editable = ('deposit_percentage',)
     search_fields = ('name', 'store_group__name')
     readonly_fields = ('deleted_at',)
+
+    @admin.display(description="Default Price (₹)", ordering="default_price_paise")
+    def default_price_display(self, obj):
+        return _fmt_paise(obj.default_price_paise)
 # Store service outlet overrides removed from admin panel per Issue cleanup
 class ProfessionalSkillInline(admin.TabularInline):
     model = ProfessionalSkill
@@ -724,7 +860,6 @@ class BookingAdmin(admin.ModelAdmin):
         'get_amount', 'status', 'source', 'booking_start'
     )
     list_filter = ('status', 'source', 'outlet', 'booking_start')
-    date_hierarchy = 'booking_start'
     ordering = ('-booking_start',)
     search_fields = ('booking_code', 'id', 'customer__name', 'customer__phone_e164', 'slots__store_service__name', 'slots__professional__display_name')
     readonly_fields = ('booking_code', 'deleted_at', 'cancelled_at')
@@ -911,6 +1046,14 @@ class ImpersonationSessionAdmin(admin.ModelAdmin):
 original_get_app_list = admin.site.get_app_list
 def custom_get_app_list(request, app_label=None):
     app_dict = admin.site._build_app_dict(request)
+    if app_label == 'core' and 'core' in app_dict:
+        return [{
+            'name': 'Core Platform & Operations',
+            'app_label': 'core',
+            'app_url': '/admin/core/',
+            'has_module_perms': True,
+            'models': app_dict['core']['models'],
+        }]
     groups = {
         '🔒 1. Platform Security & Role Governance': [
             'Users', 'Internal users', 'Impersonation sessions', 'Groups'
@@ -923,11 +1066,11 @@ def custom_get_app_list(request, app_label=None):
             'Plans', 'Access codes', 'Access code redemptions'
         ],
         '📊 4. Store ERP & Daily Branch Operations': [
-            'Bookings', 'Appointment slots', 'Invoices', 'Payments', 'Staff incentives',
+            'Bookings & Appointments (Master Admin)', 'Appointment slots', 'Invoices', 'Payments', 'Staff incentives',
             'Online payments', 'Queue entries', 'Slot holds',
         ],
         '👥 5. Store Staff & CRM': [
-            'Users', 'Professionals', 'Staff availability', 'Membership tiers', 'Customer memberships', 'Coupons',
+            'Professionals', 'Professional accounts', 'Staff availability', 'Membership tiers', 'Customer memberships', 'Coupons',
             'Global customers', 'Customer favourites',
         ],
         '📜 6. Universal Audit Trail & Governance': [
@@ -1063,10 +1206,14 @@ class PayoutDestinationAdmin(admin.ModelAdmin):
     search_fields = ('professional_account__name', 'vpa', 'holder_name')
 @admin.register(ProfessionalTip)
 class ProfessionalTipAdmin(admin.ModelAdmin):
-    list_display = ('professional_account', 'booking', 'amount_paise', 'method', 'status', 'initiated_at')
+    list_display = ('professional_account', 'booking', 'amount_display', 'method', 'status', 'initiated_at')
     list_filter = ('method', 'status')
     search_fields = ('professional_account__name',)
     readonly_fields = ('id', 'initiated_at')
+
+    @admin.display(description="Amount (₹)", ordering="amount_paise")
+    def amount_display(self, obj):
+        return _fmt_paise(obj.amount_paise)
 class ReviewResponseInline(admin.StackedInline):
     model = ReviewResponse
     extra = 0

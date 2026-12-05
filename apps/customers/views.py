@@ -72,6 +72,24 @@ class PublicStoreViewSet(viewsets.ReadOnlyModelViewSet):
     filterset_fields = ['brand', 'business__business_type']
     search_fields = ['name', 'address', 'location']
     ordering = ['name']
+
+    def get_object(self):
+        lookup = str(self.kwargs.get(self.lookup_field) or '').strip()
+        if lookup and not lookup.isdigit():
+            from django.http import Http404
+            from django.utils.text import slugify
+            qs = self.filter_queryset(self.get_queryset())
+            obj = qs.filter(public_profile__slug=lookup).first()
+            if not obj:
+                for candidate in qs:
+                    if slugify(candidate.name) == lookup:
+                        obj = candidate
+                        break
+            if not obj:
+                raise Http404("Store not found")
+            self.check_object_permissions(self.request, obj)
+            return obj
+        return super().get_object()
     def list(self, request, *args, **kwargs):
         from apps.core.models import CityMarketplaceFlag
         queryset = self.filter_queryset(self.get_queryset())
@@ -516,10 +534,23 @@ class PublicStoreViewSet(viewsets.ReadOnlyModelViewSet):
         }, "Booking confirmed", 201)
     @action(detail=True, methods=['get'])
     def reviews(self, request, pk=None):
+        from apps.core.models import ProfessionalReview
         store = self.get_object()
         reviews = Review.objects.filter(store=store, status='APPROVED').order_by('-created_at')
-        serializer = PublicReviewSerializer(reviews, many=True)
-        return success_response(serializer.data, f"Reviews for {store.name}")
+        data = list(PublicReviewSerializer(reviews, many=True).data)
+        store_group = getattr(getattr(store, 'outlet', None), 'store_group', None)
+        if store_group:
+            prof_reviews = ProfessionalReview.objects.filter(store_group=store_group).select_related('customer', 'professional_account').order_by('-created_at')
+            for pr in prof_reviews:
+                data.append({
+                    "id": str(pr.id),
+                    "customer_name": pr.customer.name if pr.customer else "Verified Client",
+                    "rating": pr.store_rating,
+                    "comment": pr.comment or "",
+                    "created_at": pr.created_at.isoformat() if pr.created_at else None,
+                })
+        data.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+        return success_response(data, f"Reviews for {store.name}")
     @action(detail=True, methods=['get'])
     def availability(self, request, pk=None):
         store = self.get_object()
@@ -1104,7 +1135,11 @@ class PublicTherapistViewSet(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         from django.db.models import Count, Q
-        qs = User.objects.filter(role=Role.THERAPIST, is_active=True).annotate(
+        qs = User.objects.filter(role=Role.THERAPIST, is_active=True).filter(
+            Q(store__status='ACTIVE') | Q(outlet__status__iexact='active')
+        ).exclude(
+            Q(first_name__istartswith='qa') | Q(email__icontains='.test')
+        ).annotate(
             follower_count=Count('favorited_by')
         )
         city_param = (self.request.query_params.get('city') or '').strip().lower()
@@ -1160,7 +1195,13 @@ class PublicTherapistViewSet(viewsets.ReadOnlyModelViewSet):
         # Complement with active Professionals from this city if fewer than 4
         if city_param and city_param not in ['all', 'all cities']:
             from apps.core.models import Professional
-            profs_qs = Professional.objects.filter(deleted_at__isnull=True, is_bookable=True).select_related('outlet', 'outlet__city')
+            profs_qs = Professional.objects.filter(
+                deleted_at__isnull=True,
+                is_bookable=True,
+                outlet__status__iexact='active',
+            ).exclude(
+                display_name__istartswith='qa'
+            ).select_related('outlet', 'outlet__city')
             if 'chennai' in city_param:
                 profs_qs = profs_qs.filter(
                     Q(outlet__city__name__iexact='Chennai') |
@@ -1552,6 +1593,7 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
 
                         req_subtotal = request.data.get('subtotal')
                         req_discount = request.data.get('discount_amount')
+                        req_tax = request.data.get('tax_amount') or request.data.get('tax')
                         req_total = request.data.get('amount')
 
                         sub_paise = int(round(float(req_subtotal if req_subtotal is not None else (price_paise / 100)) * 100))
@@ -1559,6 +1601,10 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
                         tot_paise = int(round(float(req_total if req_total is not None else (price_paise / 100)) * 100))
                         if tot_paise <= 0 and sub_paise > 0:
                             tot_paise = max(0, sub_paise - disc_paise)
+                        if req_tax is not None:
+                            tax_paise = max(0, int(round(float(req_tax) * 100)))
+                        else:
+                            tax_paise = max(0, tot_paise - max(0, sub_paise - disc_paise))
 
                         invoice = Invoice.objects.create(
                             invoice_number=f"INV-{_uuid.uuid4().hex[:6].upper()}",
@@ -1569,6 +1615,7 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
                             customer=user if user.is_authenticated else None,
                             subtotal_paise=sub_paise,
                             discount_amount_paise=disc_paise,
+                            tax_amount_paise=tax_paise,
                             grand_total_paise=tot_paise,
                             status=inv_status,
                         )
@@ -1639,16 +1686,22 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
             )
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
-        from apps.core.models import BookingStatus, AppointmentSlotStatus, SlotHold, SlotHoldStatus
+        from apps.core.models import BookingStatus, AppointmentSlotStatus, SlotHold, SlotHoldStatus, Invoice, InvoiceStatus
         from apps.store_erp.availability import bump_availability_version
         booking = self.get_object()
         if booking.status in (BookingStatus.COMPLETED, BookingStatus.CANCELLED, BookingStatus.NO_SHOW):
             return error_response(f"Cannot cancel a booking that is already {booking.status}.", 400)
+        reason = (request.data.get('reason') or '').strip()
         booking.status = BookingStatus.CANCELLED
         booking.cancelled_at = timezone.now()
-        booking.save(update_fields=['status', 'cancelled_at'])
+        if reason:
+            booking.cancellation_reason = reason
+            booking.save(update_fields=['status', 'cancelled_at', 'cancellation_reason'])
+        else:
+            booking.save(update_fields=['status', 'cancelled_at'])
         booking.slots.exclude(status=AppointmentSlotStatus.DONE).update(status=AppointmentSlotStatus.CANCELLED)
         SlotHold.objects.filter(outlet=booking.outlet, slot_start__lt=booking.booking_end, slot_end__gt=booking.booking_start, status=SlotHoldStatus.HELD).update(status=SlotHoldStatus.RELEASED)
+        Invoice.objects.filter(booking=booking, status=InvoiceStatus.UNPAID).update(status=InvoiceStatus.CANCELLED)
         bump_availability_version(booking.outlet_id)
         return success_response(None, "Booking cancelled.")
     @action(detail=True, methods=['post'])

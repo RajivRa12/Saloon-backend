@@ -31,12 +31,13 @@ class BaseInternalUserPermission(BasePermission):
             return None
         email = getattr(request.user, 'email', '') or getattr(request.user, 'username', '')
         internal_user = InternalUser.objects.filter(email=email, is_active=True, deleted_at__isnull=True).first()
+        user_role = getattr(request.user, 'role', '')
         if not internal_user:
-            if getattr(request.user, 'role', '') == Role.MASTER_ADMIN:
+            if user_role in (Role.MASTER_ADMIN, 'ADMIN'):
                 internal_user, _ = InternalUser.objects.get_or_create(
                     email=email or f"admin_{request.user.id}@nearbyme.in",
                     defaults={
-                        "name": getattr(request.user, 'first_name', 'Legacy Master Admin'),
+                        "name": getattr(request.user, 'first_name', '') or 'Master Admin',
                         "phone": "+919000000000",
                         "role": InternalUserRole.SUPERADMIN,
                         "is_active": True
@@ -45,7 +46,11 @@ class BaseInternalUserPermission(BasePermission):
             else:
                 return None
         now = timezone.now()
-        if internal_user.last_login_at:
+        if user_role in (Role.MASTER_ADMIN, 'ADMIN'):
+            if not internal_user.last_login_at or (now - internal_user.last_login_at) > timedelta(seconds=60):
+                internal_user.last_login_at = now
+                internal_user.save(update_fields=['last_login_at'])
+        elif internal_user.last_login_at:
             inactivity_duration = now - internal_user.last_login_at
             if inactivity_duration > timedelta(minutes=INACTIVITY_EXPIRY_MINUTES):
                 raise AuthenticationFailed(
