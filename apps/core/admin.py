@@ -700,21 +700,30 @@ class OutletAdmin(admin.ModelAdmin):
         super().save_model(request, obj, form, change)
         # Ensure Legacy Business/Brand/Store and StorePublicProfile stay bridged for StoreAdmin & CustomerWeb
         try:
+            import uuid
+            from django.db.models import Q
             from apps.core.models import Business, Brand, Store, StorePublicProfile
             from django.utils.text import slugify
+            target_status = 'ACTIVE' if str(obj.status).lower() == 'active' else 'INACTIVE'
             if not obj.legacy_stores.exists():
                 sg = obj.store_group
-                biz, _ = Business.objects.get_or_create(
-                    name=sg.name,
-                    defaults={
-                        'business_type': getattr(sg, 'business_type', 'SALON') or 'SALON',
-                        'owner_email': getattr(sg, 'owner_email', '') or '',
-                        'owner_phone': getattr(sg, 'owner_phone', '') or '',
-                        'city': obj.city.name if obj.city else 'Bengaluru',
-                        'state': obj.city.state if obj.city else 'Karnataka',
-                        'status': 'ACTIVE',
-                    },
-                )
+                raw_email = (getattr(sg, 'owner_email', '') or '').strip()
+                biz = Business.objects.filter(
+                    Q(name=sg.name) | (Q(email=raw_email) if raw_email else Q(pk__isnull=True))
+                ).first()
+                if not biz:
+                    safe_email = raw_email or f"{slugify(sg.name) or 'store'}-{uuid.uuid4().hex[:6]}@nearbyme.local"
+                    if Business.objects.filter(email=safe_email).exists():
+                        safe_email = f"{slugify(sg.name) or 'store'}-{uuid.uuid4().hex[:6]}@nearbyme.local"
+                    biz = Business.objects.create(
+                        name=sg.name,
+                        business_type=getattr(sg, 'business_type', 'SALON') or 'SALON',
+                        email=safe_email,
+                        phone=getattr(sg, 'owner_phone', '') or '',
+                        city=obj.city.name if obj.city else 'Bengaluru',
+                        state=obj.city.state if obj.city else 'Karnataka',
+                        status='ACTIVE',
+                    )
                 brand, _ = Brand.objects.get_or_create(
                     business=biz,
                     name=sg.name,
@@ -723,12 +732,11 @@ class OutletAdmin(admin.ModelAdmin):
                 store = Store.objects.create(
                     business=biz,
                     brand=brand,
-                    store_group=sg,
                     outlet=obj,
                     name=obj.name,
                     contact_number=obj.phone or '',
                     address=obj.address_line or '',
-                    status='ACTIVE' if str(obj.status).lower() == 'active' else 'INACTIVE',
+                    status=target_status,
                 )
                 base_slug = slugify(obj.name) or f"store-{store.id}"
                 slug = base_slug
@@ -738,8 +746,18 @@ class OutletAdmin(admin.ModelAdmin):
                     store=store,
                     defaults={'slug': slug, 'is_microsite_live': True, 'marketplace_public': False},
                 )
-        except Exception:
-            pass
+            else:
+                obj.legacy_stores.update(
+                    name=obj.name,
+                    contact_number=obj.phone or '',
+                    address=obj.address_line or '',
+                    status=target_status,
+                )
+        except Exception as exc:
+            try:
+                messages.warning(request, f"Note: Legacy Store auto-bridge failed ({exc}).")
+            except Exception:
+                pass
 
     inlines = [
         OutletBookingInline, OutletStaffInline, OutletAppointmentInline, OutletInvoiceInline,
