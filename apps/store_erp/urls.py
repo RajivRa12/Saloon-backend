@@ -32,7 +32,7 @@ from .views import (
     ProfessionalViewSet, ResourceViewSet, StoreServiceListView, StoreServiceDetailView, CanonicalServicesListView, CustomerLookupView,
     MembershipPlanViewSet, MembershipViewSet, PackagePlanViewSet, PackageViewSet,
     CampaignViewSet, Phase1FinancialReportsView, CommissionRuleViewSet,
-    MeView, ChangePasswordView, StoreProfileView,
+    MeView, ChangePasswordView, StoreProfileView, StorePhotoUploadView,
     NotificationsView, GlobalSearchView, BrandStoresView,
     AnnouncementViewSet, StoreConversationViewSet, QueueViewSet,
 )
@@ -97,6 +97,7 @@ urlpatterns = [
     path('my-stores/', BrandStoresView.as_view(), name='erp-brand-stores'),
     path('me/change-password/', ChangePasswordView.as_view(), name='erp-change-password'),
     path('store-profile/', StoreProfileView.as_view(), name='erp-store-profile'),
+    path('store-profile/upload-photo/', StorePhotoUploadView.as_view(), name='erp-store-photo-upload'),
     path('notifications/', NotificationsView.as_view(), name='erp-notifications'),
     path('search/', GlobalSearchView.as_view(), name='erp-global-search'),
 ]

@@ -762,16 +762,52 @@ class MeSerializer(serializers.ModelSerializer):
         fields = ['id', 'email', 'first_name', 'last_name', 'phone', 'role', 'brand_id', 'store_id', 'outlet_id', 'store_name', 'outlet_name', 'date_joined']
         read_only_fields = ['id', 'email', 'role', 'brand_id', 'store_id', 'outlet_id', 'store_name', 'outlet_name', 'date_joined']
 from apps.core.models import Store
+from apps.core.storage import (
+    build_absolute_media_url,
+    get_store_photo_slots,
+    sync_store_public_photos,
+)
+
+
 class StoreProfileSerializer(serializers.ModelSerializer):
     store_code = serializers.SerializerMethodField()
     outlet_id = serializers.UUIDField(source='outlet.id', read_only=True)
+    cover_image_url = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    gallery = serializers.ListField(
+        child=serializers.CharField(allow_blank=True),
+        required=False,
+        max_length=5,
+    )
+
     def get_store_code(self, obj):
         return obj.outlet.invoice_prefix if obj.outlet else None
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        raw_slots = [u for u in get_store_photo_slots(instance) if u]
+        abs_urls = [build_absolute_media_url(u, request) for u in raw_slots]
+        data['gallery'] = abs_urls
+        data['cover_image_url'] = abs_urls[0] if abs_urls else None
+        return data
+
+    def update(self, instance, validated_data):
+        cover_val = validated_data.pop('cover_image_url', None)
+        gallery_val = validated_data.pop('gallery', None)
+        store = super().update(instance, validated_data)
+        if gallery_val is not None or cover_val is not None:
+            urls = list(gallery_val) if gallery_val is not None else [u for u in get_store_photo_slots(store) if u]
+            if cover_val:
+                urls = [cover_val] + [u for u in urls if u != cover_val]
+            sync_store_public_photos(store, urls)
+            store.refresh_from_db()
+        return store
+
     class Meta:
         model = Store
         fields = [
             'id', 'store_code', 'outlet_id', 'name', 'address', 'location', 'working_hours', 'currency', 'timezone',
-            'gst_number', 'contact_number', 'email', 'status', 'is_premium_listing',
+            'gst_number', 'contact_number', 'email', 'status', 'is_premium_listing', 'cover_image_url', 'gallery',
         ]
         read_only_fields = ['id', 'status', 'is_premium_listing']
 from apps.core.models import Announcement, Conversation, ChatMessage

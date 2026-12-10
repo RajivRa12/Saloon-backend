@@ -3035,7 +3035,7 @@ class StoreProfileView(APIView):
     def get(self, request):
         store = self._resolve_store(request)
         if store:
-            return success_response(StoreProfileSerializer(store).data)
+            return success_response(StoreProfileSerializer(store, context={'request': request}).data)
         outlet = getattr(request.user, 'outlet', None)
         if outlet:
             return success_response({
@@ -3049,12 +3049,14 @@ class StoreProfileView(APIView):
                 "currency": "INR",
                 "timezone": "Asia/Kolkata",
                 "working_hours": {},
+                "cover_image_url": None,
+                "gallery": [],
             })
         return error_response("You are not assigned to a store", 404)
     def patch(self, request):
         store = self._resolve_store(request)
         if store:
-            serializer = StoreProfileSerializer(store, data=request.data, partial=True)
+            serializer = StoreProfileSerializer(store, data=request.data, partial=True, context={'request': request})
             serializer.is_valid(raise_exception=True)
             serializer.save()
             return success_response(serializer.data, "Store profile updated")
@@ -3069,6 +3071,51 @@ class StoreProfileView(APIView):
             outlet.save()
             return self.get(request)
         return error_response("You are not assigned to a store", 404)
+
+
+class StorePhotoUploadView(APIView):
+    """Upload one store/outlet photo (to AWS S3 or media storage) into slot 0..4."""
+    permission_classes = [IsAuthenticated, IsStoreManagerOrReceptionist]
+
+    def post(self, request):
+        from apps.core.storage import (
+            MAX_STORE_PHOTOS,
+            build_absolute_media_url,
+            get_store_photo_slots,
+            save_store_photo_file,
+            sync_store_public_photos,
+        )
+
+        store = getattr(request.user, 'store', None)
+        if not store and getattr(request.user, 'outlet', None):
+            store = request.user.outlet.legacy_stores.first()
+        if not store:
+            return error_response("You are not assigned to a store", 404)
+
+        uploaded = request.FILES.get('file') or request.FILES.get('image')
+        if not uploaded:
+            return error_response("Please attach an image file in 'file'.", 400)
+
+        try:
+            slot_idx = int(request.data.get('slot', 0))
+        except (TypeError, ValueError):
+            slot_idx = 0
+        slot_idx = max(0, min(MAX_STORE_PHOTOS - 1, slot_idx))
+
+        saved_url = save_store_photo_file(uploaded, store.name)
+        slots = get_store_photo_slots(store)
+        slots[slot_idx] = saved_url
+        profile = sync_store_public_photos(store, [u for u in slots if u])
+
+        updated_slots = list(profile.gallery or [])
+        abs_gallery = [build_absolute_media_url(u, request) for u in updated_slots]
+        return success_response({
+            "url": build_absolute_media_url(saved_url, request),
+            "raw_url": saved_url,
+            "slot": slot_idx,
+            "cover_image_url": abs_gallery[0] if abs_gallery else None,
+            "gallery": abs_gallery,
+        }, "Store photo uploaded")
 from apps.core.models import Announcement, Conversation, ChatMessage
 from .serializers import AnnouncementSerializer, StoreConversationSerializer, StoreChatMessageSerializer
 class AnnouncementViewSet(viewsets.ModelViewSet):

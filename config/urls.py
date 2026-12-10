@@ -1,7 +1,8 @@
 from django.contrib import admin
-from django.urls import path, include
+from django.urls import path, include, re_path
 from django.conf import settings
 from django.conf.urls.static import static
+from django.views.static import serve
 import os
 admin_path = os.environ.get('DJANGO_ADMIN_URL', 'admin/').strip('/') + '/'
 urlpatterns = [
@@ -15,5 +16,9 @@ urlpatterns = [
     path('api/staff/', include('apps.staff.urls')),
     path('api/therapist/', include('apps.therapist_app.urls')),
 ]
-if settings.DEBUG:
+if not getattr(settings, 'AWS_STORAGE_BUCKET_NAME', ''):
+    urlpatterns += [
+        re_path(r'^media/(?P<path>.*)$', serve, {'document_root': settings.MEDIA_ROOT}),
+    ]
+elif settings.DEBUG:
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

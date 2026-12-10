@@ -4,6 +4,12 @@ from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.forms import UserCreationForm
 from django.utils import timezone
 from django.utils.crypto import get_random_string
+from django.utils.html import format_html
+from .storage import (
+    get_store_photo_slots,
+    save_store_photo_file,
+    sync_store_public_photos,
+)
 from .models import (
     User, Brand, Store, Business,
     PlatformSettings, Coupon,
@@ -115,23 +121,83 @@ class BrandAdmin(admin.ModelAdmin):
     list_filter = ('status', 'business')
     search_fields = ('name', 'business__name')
     ordering = ('-created_at',)
-class StoreAdminForm(forms.ModelForm):
+class StorePhotoSlotsFormMixin(forms.ModelForm):
+    """Reusable 5-photo upload + URL slots with live previews for StoreAdmin and OutletAdmin."""
+
+    about = forms.CharField(
+        widget=forms.Textarea(attrs={'rows': 3}),
+        required=False,
+        label="About (Description)",
+        help_text="Tell customers about your salon, ambiance, specialties, and experience.",
+    )
+    cover_image_url = forms.CharField(
+        max_length=500,
+        required=False,
+        label="Photo 1 URL (Cover Photo)",
+        help_text="Main store cover photo URL (populated automatically when you upload Photo 1).",
+    )
+    photo_1_file = forms.ImageField(
+        required=False,
+        label="Upload Photo 1 (Cover)",
+        help_text="Upload an image file directly or provide an image URL below.",
+    )
+    photo_2_url = forms.CharField(max_length=500, required=False, label="Photo 2 URL")
+    photo_2_file = forms.ImageField(required=False, label="Upload Photo 2")
+    photo_3_url = forms.CharField(max_length=500, required=False, label="Photo 3 URL")
+    photo_3_file = forms.ImageField(required=False, label="Upload Photo 3")
+    photo_4_url = forms.CharField(max_length=500, required=False, label="Photo 4 URL")
+    photo_4_file = forms.ImageField(required=False, label="Upload Photo 4")
+    photo_5_url = forms.CharField(max_length=500, required=False, label="Photo 5 URL")
+    photo_5_file = forms.ImageField(required=False, label="Upload Photo 5")
+
+    _PHOTO_FIELD_PAIRS = (
+        ('cover_image_url', 'photo_1_file'),
+        ('photo_2_url', 'photo_2_file'),
+        ('photo_3_url', 'photo_3_file'),
+        ('photo_4_url', 'photo_4_file'),
+        ('photo_5_url', 'photo_5_file'),
+    )
+
+    def _init_photo_fields(self, store):
+        if not store:
+            return
+        profile = getattr(store, 'public_profile', None)
+        if profile and 'about' in self.fields:
+            self.fields['about'].initial = profile.about
+        slots = get_store_photo_slots(store)
+        for idx, (url_field, _file_field) in enumerate(self._PHOTO_FIELD_PAIRS):
+            val = slots[idx] if idx < len(slots) else ""
+            self.fields[url_field].initial = val
+            if val:
+                self.fields[url_field].help_text = format_html(
+                    '<img src="{}" style="max-height:68px;max-width:120px;object-fit:cover;border-radius:4px;border:1px solid #ddd;margin-top:4px;" />',
+                    val,
+                )
+
+    def _save_photo_slots(self, store):
+        if not store:
+            return
+        collected = []
+        for url_field, file_field in self._PHOTO_FIELD_PAIRS:
+            uploaded = self.cleaned_data.get(file_field)
+            if uploaded:
+                collected.append(save_store_photo_file(uploaded, store.name))
+            else:
+                val = (self.cleaned_data.get(url_field) or '').strip()
+                if val:
+                    collected.append(val)
+        profile = sync_store_public_photos(store, collected)
+        if 'about' in self.cleaned_data:
+            profile.about = self.cleaned_data.get('about') or ""
+            profile.save(update_fields=['about'])
+
+
+class StoreAdminForm(StorePhotoSlotsFormMixin):
     store_group = forms.ModelChoiceField(
         queryset=StoreGroup.objects.all(),
         required=False,
         label="Store Group",
         help_text="Select your Store Group here (e.g. 'The New Look Men’s Saloon Group') to automatically link it."
-    )
-    about = forms.CharField(
-        widget=forms.Textarea(attrs={'rows': 3}),
-        required=False,
-        label="About (Description)",
-        help_text="Tell customers about your salon, ambiance, specialties, and experience."
-    )
-    cover_image_url = forms.URLField(
-        required=False,
-        label="Store Cover Image URL",
-        help_text="Direct link to your salon hero photo (e.g. from Unsplash, Google Photos, or your website)."
     )
 
     class Meta:
@@ -143,10 +209,7 @@ class StoreAdminForm(forms.ModelForm):
         if self.instance and self.instance.pk:
             if self.instance.outlet and self.instance.outlet.store_group:
                 self.fields['store_group'].initial = self.instance.outlet.store_group
-            profile = getattr(self.instance, 'public_profile', None)
-            if profile:
-                self.fields['about'].initial = profile.about
-                self.fields['cover_image_url'].initial = profile.cover_image_url
+            self._init_photo_fields(self.instance)
 
     def save(self, commit=True):
         instance = super().save(commit=False)
@@ -173,23 +236,27 @@ class StoreAdminForm(forms.ModelForm):
         if commit:
             instance.save()
             self.save_m2m()
-
-            # Save about and cover image to public profile
-            from django.utils.text import slugify
-            profile, _ = StorePublicProfile.objects.get_or_create(
-                store=instance,
-                defaults={'slug': slugify(instance.name) or f"store-{instance.id}"}
-            )
-            profile.about = self.cleaned_data.get('about') or ""
-            profile.cover_image_url = self.cleaned_data.get('cover_image_url') or None
-            profile.save()
+            self._save_photo_slots(instance)
         return instance
 
 @admin.register(Store)
 class StoreAdmin(admin.ModelAdmin):
     form = StoreAdminForm
-    fields = ('name', 'store_group', 'outlet', 'contact_number', 'address', 'about', 'cover_image_url', 'status', 'working_hours', 'is_premium_listing')
-    list_display = ('name', 'get_store_group', 'contact_number', 'city_from_address', 'status', 'is_premium_listing', 'created_at')
+    fieldsets = (
+        ('Store Information', {
+            'fields': ('name', 'store_group', 'outlet', 'contact_number', 'address', 'about', 'status', 'working_hours', 'is_premium_listing')
+        }),
+        ('Store Photos (Up to 5 Images)', {
+            'fields': (
+                ('photo_1_file', 'cover_image_url'),
+                ('photo_2_file', 'photo_2_url'),
+                ('photo_3_file', 'photo_3_url'),
+                ('photo_4_file', 'photo_4_url'),
+                ('photo_5_file', 'photo_5_url'),
+            )
+        }),
+    )
+    list_display = ('name', 'get_store_group', 'contact_number', 'photo_summary', 'city_from_address', 'status', 'is_premium_listing', 'created_at')
     list_filter = ('status', 'is_premium_listing', 'currency', 'timezone')
     list_editable = ('is_premium_listing',)
     search_fields = ('name', 'email', 'contact_number', 'address')
@@ -198,6 +265,17 @@ class StoreAdmin(admin.ModelAdmin):
     def get_store_group(self, obj):
         return obj.outlet.store_group.name if obj.outlet and obj.outlet.store_group else "—"
     get_store_group.short_description = 'Store Group'
+
+    def photo_summary(self, obj):
+        urls = [u for u in get_store_photo_slots(obj) if u]
+        if not urls:
+            return "0 / 5"
+        return format_html(
+            '<span style="display:inline-flex;align-items:center;gap:6px;"><img src="{}" style="width:28px;height:28px;object-fit:cover;border-radius:4px;border:1px solid #ddd;" /> {} / 5</span>',
+            urls[0],
+            len(urls),
+        )
+    photo_summary.short_description = 'Photos'
 
     def city_from_address(self, obj):
         return obj.address[:30] + '...' if len(obj.address) > 30 else obj.address
@@ -677,28 +755,64 @@ class OutletCampaignInline(admin.TabularInline):
     def has_add_permission(self, request, obj=None): return False
     def has_change_permission(self, request, obj=None): return False
     def has_delete_permission(self, request, obj=None): return False
+class OutletAdminForm(StorePhotoSlotsFormMixin):
+    class Meta:
+        model = Outlet
+        fields = (
+            'store_group', 'name', 'address_line', 'city', 'zone',
+            'pincode', 'phone', 'opening_time', 'closing_time',
+            'status', 'invoice_prefix',
+        )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance and self.instance.pk:
+            linked_store = self.instance.legacy_stores.select_related('public_profile').first()
+            self._init_photo_fields(linked_store)
+
+
 @admin.register(Outlet)
 class OutletAdmin(admin.ModelAdmin):
-    list_display = ('name', 'store_group', 'city', 'zone', 'status', 'created_at')
+    form = OutletAdminForm
+    list_display = ('name', 'store_group', 'city', 'zone', 'photo_summary', 'status', 'created_at')
     list_filter = ('status', 'city')
     search_fields = ('name', 'store_group__name', 'phone')
     readonly_fields = ('id', 'created_at', 'deleted_at')
-    fields = (
-        'store_group',
-        'name',
-        'address_line',
-        'city',
-        'zone',
-        'pincode',
-        'phone',
-        'opening_time',
-        'closing_time',
-        'status',
-        'invoice_prefix',
+    fieldsets = (
+        ('Outlet Details', {
+            'fields': (
+                'store_group', 'name', 'address_line', 'city', 'zone',
+                'pincode', 'phone', 'opening_time', 'closing_time',
+                'status', 'invoice_prefix', 'about',
+            )
+        }),
+        ('Outlet & Store Photos (Up to 5 Images)', {
+            'fields': (
+                ('photo_1_file', 'cover_image_url'),
+                ('photo_2_file', 'photo_2_url'),
+                ('photo_3_file', 'photo_3_url'),
+                ('photo_4_file', 'photo_4_url'),
+                ('photo_5_file', 'photo_5_url'),
+            )
+        }),
     )
+
+    def photo_summary(self, obj):
+        linked_store = obj.legacy_stores.select_related('public_profile').first()
+        urls = [u for u in get_store_photo_slots(linked_store) if u]
+        if not urls:
+            return "0 / 5"
+        return format_html(
+            '<span style="display:inline-flex;align-items:center;gap:6px;"><img src="{}" style="width:28px;height:28px;object-fit:cover;border-radius:4px;border:1px solid #ddd;" /> {} / 5</span>',
+            urls[0],
+            len(urls),
+        )
+    photo_summary.short_description = 'Photos'
+
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
         # Ensure Legacy Business/Brand/Store and StorePublicProfile stay bridged for StoreAdmin & CustomerWeb
+        bridged_store = None
         try:
             import uuid
             from django.db.models import Q
@@ -729,7 +843,7 @@ class OutletAdmin(admin.ModelAdmin):
                     name=sg.name,
                     defaults={'status': 'ACTIVE'},
                 )
-                store = Store.objects.create(
+                bridged_store = Store.objects.create(
                     business=biz,
                     brand=brand,
                     outlet=obj,
@@ -738,12 +852,12 @@ class OutletAdmin(admin.ModelAdmin):
                     address=obj.address_line or '',
                     status=target_status,
                 )
-                base_slug = slugify(obj.name) or f"store-{store.id}"
+                base_slug = slugify(obj.name) or f"store-{bridged_store.id}"
                 slug = base_slug
                 if StorePublicProfile.objects.filter(slug=slug).exists():
-                    slug = f"{base_slug}-{store.id}"
+                    slug = f"{base_slug}-{bridged_store.id}"
                 StorePublicProfile.objects.get_or_create(
-                    store=store,
+                    store=bridged_store,
                     defaults={'slug': slug, 'is_microsite_live': True, 'marketplace_public': False},
                 )
             else:
@@ -753,11 +867,14 @@ class OutletAdmin(admin.ModelAdmin):
                     address=obj.address_line or '',
                     status=target_status,
                 )
+                bridged_store = obj.legacy_stores.first()
         except Exception as exc:
             try:
                 messages.warning(request, f"Note: Legacy Store auto-bridge failed ({exc}).")
             except Exception:
                 pass
+        if bridged_store and form and hasattr(form, '_save_photo_slots'):
+            form._save_photo_slots(bridged_store)
 
     inlines = [
         OutletBookingInline, OutletStaffInline, OutletAppointmentInline, OutletInvoiceInline,

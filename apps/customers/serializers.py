@@ -18,6 +18,9 @@ class MicrositeSerializer(serializers.ModelSerializer):
     contact_number = serializers.CharField(source='store.contact_number', read_only=True)
     working_hours = serializers.JSONField(source='store.working_hours', read_only=True)
     is_premium_listing = serializers.SerializerMethodField()
+    cover_image_url = serializers.SerializerMethodField()
+    gallery = serializers.SerializerMethodField()
+
     class Meta:
         model = StorePublicProfile
         fields = [
@@ -25,8 +28,21 @@ class MicrositeSerializer(serializers.ModelSerializer):
             'cancellation_policy_text', 'store_id', 'store_name', 'address', 'location',
             'contact_number', 'working_hours', 'is_premium_listing',
         ]
+
     def get_is_premium_listing(self, obj):
         return bool(obj.store.is_premium_listing) and obj.store.has_plan_feature('includes_premium_listing')
+
+    def get_cover_image_url(self, obj):
+        from apps.core.storage import build_absolute_media_url, get_store_photo_slots
+        urls = [u for u in get_store_photo_slots(obj.store) if u]
+        return build_absolute_media_url(urls[0], self.context.get('request')) if urls else None
+
+    def get_gallery(self, obj):
+        from apps.core.storage import build_absolute_media_url, get_store_photo_slots
+        request = self.context.get('request')
+        return [build_absolute_media_url(u, request) for u in get_store_photo_slots(obj.store) if u]
+
+
 class PublicStoreSerializer(serializers.ModelSerializer):
     brand_name = serializers.CharField(source='brand.name', read_only=True)
     business_type = serializers.CharField(source='business.business_type', read_only=True, default='SALON')
@@ -40,9 +56,29 @@ class PublicStoreSerializer(serializers.ModelSerializer):
     working_hours = serializers.SerializerMethodField()
     starting_price = serializers.SerializerMethodField()
     services = serializers.SerializerMethodField()
+    cover_image_url = serializers.SerializerMethodField()
+    cover_image = serializers.SerializerMethodField()
+    gallery = serializers.SerializerMethodField()
+
     class Meta:
         model = Store
-        fields = ['id', 'name', 'brand_name', 'business_type', 'address', 'location', 'contact_number', 'email', 'has_online_booking', 'working_hours', 'is_premium_listing', 'slug', 'avg_rating', 'review_count', 'city', 'zone', 'starting_price', 'services']
+        fields = [
+            'id', 'name', 'brand_name', 'business_type', 'address', 'location', 'contact_number', 'email',
+            'has_online_booking', 'working_hours', 'is_premium_listing', 'slug', 'avg_rating', 'review_count',
+            'city', 'zone', 'starting_price', 'services', 'cover_image_url', 'cover_image', 'gallery',
+        ]
+
+    def get_gallery(self, obj):
+        from apps.core.storage import build_absolute_media_url, get_store_photo_slots
+        request = self.context.get('request')
+        return [build_absolute_media_url(u, request) for u in get_store_photo_slots(obj) if u]
+
+    def get_cover_image_url(self, obj):
+        gal = self.get_gallery(obj)
+        return gal[0] if gal else None
+
+    def get_cover_image(self, obj):
+        return self.get_cover_image_url(obj)
     def get_city(self, obj):
         if obj.outlet and obj.outlet.city:
             return obj.outlet.city.name
