@@ -16,7 +16,7 @@ urlpatterns = [
     path('api/staff/', include('apps.staff.urls')),
     path('api/therapist/', include('apps.therapist_app.urls')),
 ]
-if not getattr(settings, 'AWS_STORAGE_BUCKET_NAME', ''):
+if not getattr(settings, 'R2_BUCKET_NAME', ''):
     urlpatterns += [
         re_path(r'^media/(?P<path>.*)$', serve, {'document_root': settings.MEDIA_ROOT}),
     ]

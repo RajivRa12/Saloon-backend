@@ -1200,9 +1200,9 @@ def resolve_customer_name(customer, fallback_phone=None) -> str:
     last4 = digits[-4:] if len(digits) >= 4 else ''
     return f"Client {last4}" if last4 else "Valued Client"
 class PhoneOTP(models.Model):
-    """Short-lived login code for the phone-is-the-account customer flow —
-    no password, no signup form. See customer-app-build-guide.pdf rule 26."""
-    phone_e164 = models.CharField(max_length=20, db_index=True)
+    """Short-lived login code for the customer OTP flow (phone or email) —
+    no password, no signup form."""
+    phone_e164 = models.CharField(max_length=255, db_index=True)
     code_hash = models.CharField(max_length=64)
     attempts = models.PositiveSmallIntegerField(default=0)
     is_used = models.BooleanField(default=False)

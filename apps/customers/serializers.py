@@ -43,6 +43,34 @@ class MicrositeSerializer(serializers.ModelSerializer):
         return [build_absolute_media_url(u, request) for u in get_store_photo_slots(obj.store) if u]
 
 
+def classify_store_service_category(service_name: str, fallback_cat: str = None) -> str:
+    """Group store services into clean salon categories instead of noisy 1-item self-names."""
+    if fallback_cat:
+        fc_clean = fallback_cat.strip()
+        sv_clean = (service_name or "").strip().lower()
+        legacy_self_names = {
+            "normal haircut", "stylish haircut", "hair wash", "haircut + beard",
+            "beard trim", "clean shave", "head massage", "hair spa", "hair colour",
+        }
+        if fc_clean and fc_clean.lower() != sv_clean and fc_clean.lower() not in legacy_self_names:
+            return fc_clean
+
+    name = (service_name or "").lower()
+    if any(k in name for k in ("beard", "shave", "shaving", "mustache", "groom")) and "haircut" not in name:
+        return "Beard & Grooming"
+    if any(k in name for k in ("facial", "skin", "glow", "cleanup", "clean up", "peel", "detan", "de-tan", "bleach", "mask")):
+        return "Skin & Facials"
+    if any(k in name for k in ("manicure", "pedicure", "nail", "foot")):
+        return "Hands & Feet"
+    if any(k in name for k in ("massage", "aromatherapy", "thai", "swedish", "deep tissue", "relaxation", "reflexology", "body wrap")):
+        return "Massage & Spa"
+    if any(k in name for k in ("colour", "color", "dye", "highlight", "keratin", "botox", "smoothen", "hair spa", "treatment")):
+        return "Hair Care & Colour"
+    if any(k in name for k in ("hair", "cut", "trim", "blowdry", "blow dry", "wash", "style", "styling")):
+        return "Haircuts & Styling"
+    return "Salon Services"
+
+
 class PublicStoreSerializer(serializers.ModelSerializer):
     brand_name = serializers.CharField(source='brand.name', read_only=True)
     business_type = serializers.CharField(source='business.business_type', read_only=True, default='SALON')
@@ -82,10 +110,28 @@ class PublicStoreSerializer(serializers.ModelSerializer):
     def get_city(self, obj):
         if obj.outlet and obj.outlet.city:
             return obj.outlet.city.name
+        addr = (obj.address or '').lower()
+        if 'chennai' in addr:
+            return 'Chennai'
+        if 'bengaluru' in addr or 'bangalore' in addr:
+            return 'Bengaluru'
+        if 'hyderabad' in addr:
+            return 'Hyderabad'
+        if 'mumbai' in addr or 'bombay' in addr:
+            return 'Mumbai'
+        if 'delhi' in addr or 'gurgaon' in addr or 'gurugram' in addr or 'noida' in addr:
+            return 'Delhi NCR'
+        if 'kolkata' in addr or 'calcutta' in addr:
+            return 'Kolkata'
         return None
     def get_zone(self, obj):
         if obj.outlet and obj.outlet.zone:
             return obj.outlet.zone.name
+        addr = (obj.address or '').strip()
+        if addr and addr.lower() != 'test':
+            parts = [p.strip() for p in addr.split(',') if p.strip()]
+            if len(parts) >= 2:
+                return parts[-2] if parts[-1].lower() in ('bengaluru', 'chennai', 'mumbai', 'hyderabad', 'new delhi', 'kolkata') else parts[0]
         return None
     def get_working_hours(self, obj):
         wh = obj.working_hours if isinstance(obj.working_hours, dict) else {}
@@ -121,10 +167,11 @@ class PublicStoreSerializer(serializers.ModelSerializer):
                     {
                         'id': str(s.id),
                         'name': s.name,
-                        'category': (
+                        'category': classify_store_service_category(
+                            s.name,
                             s.canonical_service.category.name
                             if s.canonical_service and s.canonical_service.category
-                            else ''
+                            else None,
                         ),
                         'duration_minutes': s.duration_min,
                         'price': int((s.default_price_paise or 0) // 100),

@@ -7,7 +7,7 @@ MAX_STORE_PHOTOS = 5
 
 
 def save_store_photo_file(uploaded_file, store_name_or_id="store"):
-    """Save an uploaded image to the configured default storage (AWS S3 or local media) and return its URL."""
+    """Save an uploaded image to Cloudflare R2 (or local media) and return its URL."""
     ext = os.path.splitext(getattr(uploaded_file, "name", "") or "")[1].lower()
     if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"):
         ext = ".jpg"
@@ -61,7 +61,7 @@ def get_store_photo_slots(store):
 
 
 def build_absolute_media_url(url, request=None):
-    """Convert relative /media/... URLs into absolute URLs when a request is available; leave S3/https URLs untouched."""
+    """Convert relative /media/... URLs into absolute URLs when a request is available; leave R2/https URLs untouched."""
     if not url:
         return None
     s = str(url).strip()

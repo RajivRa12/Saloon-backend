@@ -26,7 +26,7 @@ def send_otp_sms(phone_e164, code):
         token = settings.MESSAGE_CENTRAL_AUTH_TOKEN
         
         sender_id = getattr(settings, 'MESSAGE_CENTRAL_SENDER_ID', 'NRBYME')
-        message_text = f"{code} is your Nearbyme verification code. It will expire in 10 minutes."
+        message_text = f"{code} is your MyTurn verification code. It will expire in 10 minutes."
         
         send_resp = requests.post(
             "https://cpaas.messagecentral.com/sms/v1/send",

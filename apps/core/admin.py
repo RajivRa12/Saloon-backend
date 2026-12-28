@@ -37,8 +37,8 @@ from .models import (
     InsurancePartner, MarketplaceProduct, TrainingCourse,
     StorePublicProfile, CityMarketplaceFlag, OnlinePayment, QueueEntry, SlotHold, CustomerFavourite,
 )
-admin.site.site_header = "NearByMe Master Admin Panel (Phase 1 | v2)"
-admin.site.site_title = "NearByMe Master Admin"
+admin.site.site_header = "MyTurn Master Admin"
+admin.site.site_title = "MyTurn Master Admin"
 admin.site.index_title = "Platform Operations & Governance Portal"
 
 

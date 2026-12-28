@@ -6,7 +6,7 @@ from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter
 from apps.core.models import (
-    User, Store, Appointment, AppointmentItem, Commission, AppointmentStatus,
+    User, Role, Store, Appointment, AppointmentItem, Commission, AppointmentStatus,
     CustomerNote, TherapistProfile, Announcement, TrainingVideo, TrainingCourse, Wallet,
     Notification, Attendance, AttendanceStatus, StaffTarget,
     Review, StaffIncentive, Conversation, ChatMessage, Payroll, LeaveRequest,
@@ -628,7 +628,7 @@ class TherapistConversationViewSet(viewsets.ModelViewSet):
             if not store and getattr(request.user, 'outlet', None):
                 store = request.user.outlet.legacy_stores.first()
             if store:
-                for mgr in store.users.filter(role__in=[Role.STORE_MANAGER, Role.STORE_ADMIN]):
+                for mgr in store.users.filter(role__in=[Role.STORE_ADMIN, Role.RECEPTIONIST, Role.BRAND_OWNER]):
                     notify_user(
                         mgr, f"Therapist {request.user.get_full_name()} to {convo.customer.get_full_name()}",
                         content[:120], notif_type='NEW_MESSAGE', data={"conversation_id": str(convo.id)}
@@ -739,7 +739,10 @@ class AttendanceView(generics.GenericAPIView):
                 prof.save(update_fields=['is_bookable'])
 
             # Send in-app notification to store managers / receptionists
-            managers = User.objects.filter(store=store, role__in=[Role.STORE_ADMIN, Role.RECEPTIONIST])
+            mgr_q = Q(store=store)
+            if outlet:
+                mgr_q |= Q(outlet=outlet)
+            managers = User.objects.filter(mgr_q, role__in=[Role.STORE_ADMIN, Role.RECEPTIONIST]).distinct()
             for m in managers:
                 notify_user(
                     m,
@@ -756,7 +759,10 @@ class AttendanceView(generics.GenericAPIView):
             profile.save()
 
             # Send in-app notification to store managers / receptionists
-            managers = User.objects.filter(store=store, role__in=[Role.STORE_ADMIN, Role.RECEPTIONIST])
+            mgr_q = Q(store=store)
+            if outlet:
+                mgr_q |= Q(outlet=outlet)
+            managers = User.objects.filter(mgr_q, role__in=[Role.STORE_ADMIN, Role.RECEPTIONIST]).distinct()
             for m in managers:
                 notify_user(
                     m,

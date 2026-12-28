@@ -2,6 +2,18 @@ from pathlib import Path
 import os
 import sys
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Load local .env file when present (ignored by git; Coolify/prod env vars still take precedence)
+_env_path = BASE_DIR / '.env'
+if _env_path.is_file():
+    with open(_env_path, 'r', encoding='utf-8') as _f:
+        for _line in _f:
+            _line = _line.strip()
+            if not _line or _line.startswith('#') or '=' not in _line:
+                continue
+            _k, _v = _line.split('=', 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+
 DEFAULT_INSECURE_SECRET = 'django-insecure-gcaz)x)()re4ubw+)qro1wx_ymnk%cx(&2=h2pbs$4y92v=qg^'
 SECRET_KEY = os.environ.get('SECRET_KEY', DEFAULT_INSECURE_SECRET)
 ENVIRONMENT = os.environ.get('ENVIRONMENT', 'production')
@@ -141,11 +153,11 @@ STATICFILES_DIRS = [
 STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 JAZZMIN_SETTINGS = {
-    "site_title": "Nearbyme Admin",
-    "site_header": "Nearbyme",
-    "site_brand": "Nearbyme ERP",
-    "welcome_sign": "Welcome to Nearbyme Staff & ERP Admin",
-    "copyright": "Nearbyme Inc",
+    "site_title": "MyTurn Admin",
+    "site_header": "MyTurn.",
+    "site_brand": "MyTurn ERP",
+    "welcome_sign": "Welcome to MyTurn Staff & ERP Admin",
+    "copyright": "MyTurn",
     "search_model": ["core.User", "core.Store"],
     "site_logo": "img/nearbyme_logo.svg",
     "login_logo": "img/nearbyme_logo.svg",
@@ -249,15 +261,19 @@ import os
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
-# AWS S3 Cloud Storage (active automatically whenever AWS_STORAGE_BUCKET_NAME is set)
-AWS_STORAGE_BUCKET_NAME = os.environ.get('AWS_STORAGE_BUCKET_NAME', '').strip()
-if AWS_STORAGE_BUCKET_NAME:
-    AWS_ACCESS_KEY_ID = os.environ.get('AWS_ACCESS_KEY_ID', '')
-    AWS_SECRET_ACCESS_KEY = os.environ.get('AWS_SECRET_ACCESS_KEY', '')
-    AWS_S3_REGION_NAME = os.environ.get('AWS_S3_REGION_NAME', 'ap-south-1')
-    AWS_S3_CUSTOM_DOMAIN = os.environ.get('AWS_S3_CUSTOM_DOMAIN', '').strip() or None
-    AWS_QUERYSTRING_AUTH = os.environ.get('AWS_QUERYSTRING_AUTH', 'False').lower() in ('true', '1')
-    AWS_DEFAULT_ACL = os.environ.get('AWS_DEFAULT_ACL', '').strip() or None
+# Cloudflare R2 Object Storage (active automatically whenever R2_BUCKET_NAME is set;
+# otherwise uses local /app/media storage at $0 cost)
+R2_BUCKET_NAME = os.environ.get('R2_BUCKET_NAME', '').strip()
+if R2_BUCKET_NAME:
+    AWS_STORAGE_BUCKET_NAME = R2_BUCKET_NAME
+    AWS_ACCESS_KEY_ID = os.environ.get('R2_ACCESS_KEY_ID', '')
+    AWS_SECRET_ACCESS_KEY = os.environ.get('R2_SECRET_ACCESS_KEY', '')
+    AWS_S3_ENDPOINT_URL = os.environ.get('R2_ENDPOINT_URL', '').strip() or None
+    AWS_S3_REGION_NAME = os.environ.get('R2_REGION_NAME', 'auto')
+    AWS_S3_CUSTOM_DOMAIN = os.environ.get('R2_PUBLIC_DOMAIN', '').strip() or None
+    AWS_S3_SIGNATURE_VERSION = 's3v4'
+    AWS_QUERYSTRING_AUTH = False
+    AWS_DEFAULT_ACL = None
     AWS_S3_FILE_OVERWRITE = False
     AWS_S3_OBJECT_PARAMETERS = {'CacheControl': 'max-age=86400'}
     DEFAULT_FILE_STORAGE = 'storages.backends.s3boto3.S3Boto3Storage'
@@ -267,8 +283,8 @@ if AWS_STORAGE_BUCKET_NAME:
     }
     if AWS_S3_CUSTOM_DOMAIN:
         MEDIA_URL = f"https://{AWS_S3_CUSTOM_DOMAIN}/"
-    else:
-        MEDIA_URL = f"https://{AWS_STORAGE_BUCKET_NAME}.s3.{AWS_S3_REGION_NAME}.amazonaws.com/"
+    elif AWS_S3_ENDPOINT_URL:
+        MEDIA_URL = f"{AWS_S3_ENDPOINT_URL.rstrip('/')}/{R2_BUCKET_NAME}/"
 BOOKING_AUTO_ASSIGN_STRATEGY = 'fewest_bookings_today'
 BOOKING_OVERRIDE_TOKEN_MAX_AGE_SECONDS = 600
 SECURE_CROSS_ORIGIN_OPENER_POLICY = None
@@ -301,6 +317,7 @@ EMAIL_PORT = int(os.environ.get('EMAIL_PORT', 587))
 EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'True').lower() in ('true', '1')
 EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
-DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER or 'Nearbyme <noreply@sancharitribe.com>')
+EMAIL_TIMEOUT = int(os.environ.get('EMAIL_TIMEOUT', 12))
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER or 'MyTurn <myturns.official@gmail.com>')
 
 

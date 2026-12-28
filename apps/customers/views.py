@@ -23,6 +23,7 @@ from apps.core.models import (
 )
 from .serializers import (
     PublicStoreSerializer, PublicServiceCategorySerializer,
+    classify_store_service_category,
     PublicReviewSerializer, CustomerProfileSerializer,
     CustomerWalletSerializer, CustomerMembershipSerializer,
     CustomerAppointmentSerializer, GiftCardSerializer,
@@ -138,15 +139,13 @@ class PublicStoreViewSet(viewsets.ReadOnlyModelViewSet):
             active_store_services = store_services.filter(is_active_in_store=True).order_by('name')
             categories_map = {}
             for ss in active_store_services:
-                cat_name = "General"
+                cat_name = None
                 if ss.canonical_service and ss.canonical_service.category and ss.canonical_service.category.name:
                     cat_name = ss.canonical_service.category.name
                 else:
                     leg_svc = Service.objects.filter(name__iexact=ss.name).select_related('category').first()
-                    if leg_svc and leg_svc.category:
-                        cat_name = leg_svc.category.name
-                    else:
-                        cat_name = ss.name
+                    leg_cat = leg_svc.category.name if (leg_svc and leg_svc.category) else None
+                    cat_name = classify_store_service_category(ss.name, leg_cat)
 
                 if cat_name not in categories_map:
                     categories_map[cat_name] = {
@@ -1480,14 +1479,14 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
             else:
                 price_paise = int(svc.default_price_paise) if svc else 50000
 
-            # Resolve professional safely
+            # Resolve professional safely (must belong to the target outlet)
             professional_id = request.data.get('professional_id')
             prof = None
             if professional_id:
                 try:
                     p_uuid = _uuid.UUID(str(professional_id))
                     prof = Professional.objects.filter(id=p_uuid, outlet=outlet, is_bookable=True).first()
-                    if not prof:
+                    if not prof and outlet is None:
                         prof = Professional.objects.filter(id=p_uuid).first()
                 except Exception:
                     prof = None

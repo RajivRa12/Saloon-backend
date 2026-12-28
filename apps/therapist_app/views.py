@@ -193,12 +193,142 @@ def notify_variance_stakeholders(slot, action_type, diff_minutes, is_variance, r
         import logging
         logging.getLogger(__name__).exception("Failed to notify variance stakeholders: %s", e)
 
-class TherapistScheduleViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+class TherapistScheduleViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
     serializer_class = AppointmentSlotScheduleSerializer
     permission_classes = [IsAuthenticated, IsProfessional]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['status']
     ordering = ['slot_start']
+
+    def _resolve_professional(self):
+        from apps.core.models import Professional
+        user = self.request.user
+        prof_account = getattr(self.request, 'professional_account', None) or getattr(user, 'professional_account', None)
+        q = Q(user_account__user=user)
+        if prof_account:
+            q |= Q(user_account=prof_account)
+        if getattr(user, 'email', None):
+            q |= Q(email__iexact=user.email)
+        if getattr(user, 'phone', None):
+            q |= Q(phone_e164=user.phone)
+        return Professional.objects.filter(q, deleted_at__isnull=True).select_related('outlet', 'outlet__store_group').first()
+
+    @action(detail=False, methods=['get'])
+    def services(self, request):
+        from apps.core.models import StoreService
+        prof = self._resolve_professional()
+        outlet = prof.outlet if prof and prof.outlet_id else getattr(request.user, 'outlet', None)
+        sg_id = outlet.store_group_id if outlet and outlet.store_group_id else None
+        qs = StoreService.objects.filter(is_active_in_store=True)
+        if sg_id:
+            qs = qs.filter(store_group_id=sg_id)
+        data = [
+            {
+                'id': str(s.id),
+                'name': s.name,
+                'duration_min': s.duration_min or 30,
+                'price_paise': s.default_price_paise or 0,
+            }
+            for s in qs.order_by('name')[:40]
+        ]
+        return Response(data)
+
+    def create(self, request, *args, **kwargs):
+        from datetime import datetime, timedelta
+        from django.db import transaction
+        from django.utils.dateparse import parse_datetime
+        from apps.core.models import (
+            Booking, BookingSource, BookingStatus, GlobalCustomer,
+            Outlet, StoreService, normalize_e164,
+        )
+
+        prof = self._resolve_professional()
+        outlet = (
+            (prof.outlet if prof and prof.outlet_id else None)
+            or getattr(request.user, 'outlet', None)
+            or (request.user.store.outlet if getattr(request.user, 'store_id', None) and request.user.store.outlet_id else None)
+            or Outlet.objects.filter(status__iexact='active').first()
+        )
+        if not outlet:
+            return error_response("No active store outlet is linked to your profile.", 400)
+
+        client_name = (request.data.get('customer_name') or 'Walk-in Guest').strip()
+        phone_raw = (request.data.get('customer_phone') or '').strip()
+        service_id = request.data.get('service_id')
+        service_name = (request.data.get('service_name') or '').strip()
+        duration_min = int(request.data.get('duration_minutes') or 30)
+
+        raw_start = request.data.get('slot_start')
+        slot_start = parse_datetime(raw_start) if raw_start else None
+        if slot_start is None:
+            date_part = (request.data.get('date') or timezone.localdate().isoformat()).strip()
+            time_part = (request.data.get('time') or '11:00').strip()
+            try:
+                slot_start = timezone.make_aware(datetime.fromisoformat(f"{date_part}T{time_part}:00"))
+            except Exception:
+                slot_start = timezone.now()
+        elif timezone.is_naive(slot_start):
+            slot_start = timezone.make_aware(slot_start)
+
+        slot_end = slot_start + timedelta(minutes=max(10, duration_min))
+
+        ss = None
+        if service_id:
+            ss = StoreService.objects.filter(id=service_id).first()
+        if not ss and service_name and outlet.store_group_id:
+            ss = StoreService.objects.filter(store_group_id=outlet.store_group_id, name__iexact=service_name).first()
+        if not ss and outlet.store_group_id:
+            ss = StoreService.objects.filter(store_group_id=outlet.store_group_id, is_active_in_store=True).first()
+        if not ss:
+            ss = StoreService.objects.filter(is_active_in_store=True).first()
+        if not ss:
+            return error_response("No active salon services configured yet.", 400)
+
+        price_paise = request.data.get('price_paise')
+        if price_paise is None:
+            price_paise = ss.default_price_paise or 0
+        else:
+            price_paise = int(price_paise)
+
+        with transaction.atomic():
+            customer = None
+            if phone_raw:
+                norm_ph = normalize_e164(phone_raw)
+                customer = GlobalCustomer.objects.filter(phone_e164=norm_ph).first()
+                if not customer:
+                    customer = GlobalCustomer.objects.create(
+                        phone_e164=norm_ph,
+                        name=client_name,
+                        is_global=True,
+                    )
+            else:
+                customer = GlobalCustomer.objects.create(
+                    name=client_name,
+                    is_global=False,
+                )
+
+            booking = Booking.objects.create(
+                outlet=outlet,
+                customer=customer,
+                source=BookingSource.WALK_IN,
+                status=BookingStatus.CONFIRMED,
+                booked_by=request.user,
+                booking_start=slot_start,
+                booking_end=slot_end,
+                notes=service_name or ss.name,
+            )
+            slot = AppointmentSlot.objects.create(
+                booking=booking,
+                store_service=ss,
+                professional=prof,
+                slot_start=slot_start,
+                slot_end=slot_end,
+                price_paise=price_paise,
+                status=AppointmentSlotStatus.SCHEDULED,
+            )
+
+        serializer = self.get_serializer(slot)
+        return Response(serializer.data, status=201)
     def get_queryset(self):
         user = self.request.user
         prof_account = getattr(self.request, 'professional_account', None) or getattr(user, 'professional_account', None)

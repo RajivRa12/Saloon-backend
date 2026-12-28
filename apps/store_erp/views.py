@@ -413,7 +413,7 @@ class InvoiceViewSet(viewsets.ModelViewSet):
             pass
 
         # 3. Gather invoice details for the email
-        store_name = invoice.store.name if invoice.store else "Nearbyme Salon"
+        store_name = invoice.store.name if invoice.store else "MyTurn Partner"
         outlet_name = invoice.outlet.name if invoice.outlet else store_name
         outlet_address = getattr(invoice.outlet, 'address', '') if invoice.outlet else ''
         outlet_phone = getattr(invoice.outlet, 'phone', '') if invoice.outlet else ''
@@ -587,7 +587,7 @@ class InvoiceViewSet(viewsets.ModelViewSet):
             <td style="background-color:#FAFAFA;border-top:1px solid #E5E7EB;padding:24px 32px;text-align:center;">
               <p style="margin:0;font-size:13px;font-weight:600;color:#374151;">Thank you for your visit!</p>
               <p style="margin:4px 0 0 0;font-size:12px;color:#6B7280;">We hope you had a relaxing and wonderful experience at {outlet_name}.</p>
-              <p style="margin:16px 0 0 0;font-size:11px;color:#9CA3AF;">Powered by Nearbyme · Digital Invoice System</p>
+              <p style="margin:16px 0 0 0;font-size:11px;color:#9CA3AF;">Powered by MyTurn · Digital Invoice System</p>
             </td>
           </tr>
         </table>
@@ -621,7 +621,7 @@ Payment Summary:
 {payments_summary_text}
 
 Thank you for visiting {outlet_name}!
-Powered by Nearbyme
+Powered by MyTurn
         """.strip()
 
         # 5. Send Email via Django Mail
@@ -3074,7 +3074,7 @@ class StoreProfileView(APIView):
 
 
 class StorePhotoUploadView(APIView):
-    """Upload one store/outlet photo (to AWS S3 or media storage) into slot 0..4."""
+    """Upload one store/outlet photo (to Cloudflare R2 or media storage) into slot 0..4."""
     permission_classes = [IsAuthenticated, IsStoreManagerOrReceptionist]
 
     def post(self, request):
