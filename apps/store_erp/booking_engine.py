@@ -12,7 +12,7 @@ from apps.core.models import (
 )
 from .availability import (
     service_duration_and_buffers, service_price_paise,
-    eligible_professionals, free_windows_for_professional, get_outlet_timezone,
+    eligible_professionals, free_windows_for_professional, get_outlet_timezone, outlet_open_windows,
 )
 OVERRIDE_TOKEN_SALT = 'store-admin-booking-override'
 class BookingEngineError(Exception):
@@ -60,13 +60,13 @@ def _pick_fewest_bookings_today(candidates, outlet, the_date):
 AUTO_ASSIGN_STRATEGIES = {
     'fewest_bookings_today': _pick_fewest_bookings_today,
 }
-def auto_assign_professional(outlet, store_service, the_date, slot_start, slot_end):
+def auto_assign_professional(outlet, store_service, the_date, slot_start, slot_end, exclude_booking_id=None):
     duration_min, buffer_before, buffer_after, skill_tag, resource_type = service_duration_and_buffers(store_service, outlet)
     candidates = [
         professional for professional in eligible_professionals(outlet, skill_tag)
         if any(
             w_start <= slot_start and slot_end <= w_end
-            for w_start, w_end in free_windows_for_professional(professional, outlet, the_date, duration_min, buffer_before, buffer_after)
+            for w_start, w_end in free_windows_for_professional(professional, outlet, the_date, duration_min, buffer_before, buffer_after, exclude_booking_id=exclude_booking_id)
         )
     ]
     if not candidates:
@@ -76,15 +76,19 @@ def auto_assign_professional(outlet, store_service, the_date, slot_start, slot_e
     if not picker:
         raise BookingEngineError(f"Unknown BOOKING_AUTO_ASSIGN_STRATEGY: {strategy}")
     return picker(candidates, outlet, the_date)
-def _resolve_professional(booking, req, store_service, the_date, slot_start, slot_end):
+def _resolve_professional(booking, req, store_service, the_date, slot_start, slot_end, exclude_booking_id=None, allow_unassigned=False):
     professional_id = req.get('professional_id')
     if professional_id:
         try:
             return Professional.objects.select_for_update().get(id=professional_id, outlet=booking.outlet)
         except Professional.DoesNotExist:
             raise BookingEngineError(f"Professional {professional_id} not found at this outlet.")
-    candidate = auto_assign_professional(booking.outlet, store_service, the_date, slot_start, slot_end)
+    candidate = auto_assign_professional(booking.outlet, store_service, the_date, slot_start, slot_end, exclude_booking_id=exclude_booking_id)
     if not candidate:
+        if allow_unassigned and not eligible_professionals(booking.outlet, None).exists():
+            in_hours = any(w_start <= slot_start and slot_end <= w_end for w_start, w_end in outlet_open_windows(booking.outlet, the_date))
+            if in_hours:
+                return None
         raise BookingEngineError(f"No eligible professional available for '{store_service.name}' at this time.")
     return Professional.objects.select_for_update().get(id=candidate.id)
 def _resolve_resource(booking, req, resource_type, slot_start, slot_end, buffer_after, exclude_slot_id=None):
@@ -165,38 +169,64 @@ def confirm_booking(booking, slot_requests, actor=None, override_token=None, ove
     booking.save()
     return created_slots
 @transaction.atomic
-def reschedule_slot(old_slot, new_start, new_professional_id=None, actor=None, override_token=None, override_reason=None):
-    """Cancels old_slot and atomically creates its replacement at new_start (same duration/service)."""
+def reschedule_slot(old_slot, new_start, new_professional_id=None, actor=None, override_token=None, override_reason=None, allow_reassign=False):
+    """Cancels old_slot and atomically creates its replacement at new_start (preserving slot duration)."""
     if old_slot.status not in (AppointmentSlotStatus.SCHEDULED, AppointmentSlotStatus.STARTED):
         raise BookingEngineError(f"Cannot reschedule a slot in status '{old_slot.status}'.")
     booking = old_slot.booking
     store_service = old_slot.store_service
-    duration_min, buffer_before, buffer_after, skill_tag, resource_type = service_duration_and_buffers(store_service, booking.outlet)
+    _, buffer_before, buffer_after, _, resource_type = service_duration_and_buffers(store_service, booking.outlet)
+    slot_dur_sec = (old_slot.slot_end - old_slot.slot_start).total_seconds() if (old_slot.slot_end and old_slot.slot_start) else 0
+    duration_min = max(15, int(round(slot_dur_sec / 60))) if slot_dur_sec > 0 else service_duration_and_buffers(store_service, booking.outlet)[0]
     new_end = new_start + dt.timedelta(minutes=duration_min)
+    the_date = timezone.localtime(new_start).date()
+
+    chosen_prof_id = new_professional_id or (str(old_slot.professional_id) if old_slot.professional_id else None)
+    if allow_reassign and not new_professional_id and old_slot.professional_id:
+        old_prof_windows = free_windows_for_professional(
+            old_slot.professional, booking.outlet, the_date, duration_min, buffer_before, buffer_after,
+            exclude_booking_id=booking.id,
+        )
+        old_prof_free = any(w_start <= new_start and new_end <= w_end for w_start, w_end in old_prof_windows)
+        if not old_prof_free:
+            chosen_prof_id = None
+
     req = {
         'store_service_id': str(store_service.id),
-        'professional_id': new_professional_id or (str(old_slot.professional_id) if old_slot.professional_id else None),
+        'professional_id': chosen_prof_id,
         'slot_start': new_start, 'slot_end': new_end,
     }
     has_valid_override = bool(override_token) and bool(override_reason) and verify_override_token(override_token, booking.id, [req])
-    the_date = timezone.localtime(new_start).date()
-    professional = _resolve_professional(booking, req, store_service, the_date, new_start, new_end)
-    prof_conflict = AppointmentSlot.objects.filter(
-        professional=professional, status__in=[AppointmentSlotStatus.SCHEDULED, AppointmentSlotStatus.STARTED],
-        slot_start__lt=new_end, slot_end__gt=new_start,
-    ).exclude(id=old_slot.id).exists()
+    professional = _resolve_professional(
+        booking, req, store_service, the_date, new_start, new_end,
+        exclude_booking_id=booking.id, allow_unassigned=allow_reassign,
+    )
+    prof_conflict = False
+    if professional is not None:
+        prof_conflict = AppointmentSlot.objects.filter(
+            professional=professional, status__in=[AppointmentSlotStatus.SCHEDULED, AppointmentSlotStatus.STARTED],
+            slot_start__lt=new_end, slot_end__gt=new_start,
+        ).exclude(booking=booking).exists()
     resource, resource_conflict = (None, False)
     if resource_type != ResourceType.NONE:
         resource, resource_conflict = _resolve_resource(booking, req, resource_type, new_start, new_end, buffer_after, exclude_slot_id=old_slot.id)
     if (prof_conflict or resource_conflict) and not has_valid_override:
         raise BookingConflictError([{
-            "store_service_id": str(store_service.id), "professional_id": str(professional.id),
+            "store_service_id": str(store_service.id), "professional_id": str(professional.id) if professional else None,
             "professional_conflict": prof_conflict, "resource_conflict": resource_conflict,
             "slot_start": new_start.isoformat(), "slot_end": new_end.isoformat(),
         }], make_override_token(booking.id, [req]))
     was_overridden = bool(prof_conflict or resource_conflict) and has_valid_override
     old_slot.status = AppointmentSlotStatus.CANCELLED
     old_slot.save()
+    needs_window_expand = (
+        (booking.booking_start is None or new_start < booking.booking_start)
+        or (booking.booking_end is None or new_end > booking.booking_end)
+    )
+    if needs_window_expand:
+        booking.booking_start = min(booking.booking_start, new_start) if booking.booking_start else new_start
+        booking.booking_end = max(booking.booking_end, new_end) if booking.booking_end else new_end
+        booking.save(update_fields=['booking_start', 'booking_end'])
     new_slot = AppointmentSlot.objects.create(
         booking=booking, store_service=store_service, professional=professional, resource=resource,
         slot_start=new_start, slot_end=new_end, price_paise=old_slot.price_paise,

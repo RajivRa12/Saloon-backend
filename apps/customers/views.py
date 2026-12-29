@@ -252,7 +252,10 @@ class PublicStoreViewSet(viewsets.ReadOnlyModelViewSet):
         except StoreService.DoesNotExist:
             return error_response("Service not found for this store.", 404)
         professional_id = request.query_params.get('professional_id')
-        duration_min, slots = compute_availability(store.outlet, svc, the_date, professional_id)
+        exclude_booking_id = request.query_params.get('exclude_booking_id')
+        duration_min, slots = compute_availability(
+            store.outlet, svc, the_date, professional_id, exclude_booking_id=exclude_booking_id
+        )
         return success_response({
             "duration_min": duration_min,
             "slots": [
@@ -1703,22 +1706,98 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
         Invoice.objects.filter(booking=booking, status=InvoiceStatus.UNPAID).update(status=InvoiceStatus.CANCELLED)
         bump_availability_version(booking.outlet_id)
         return success_response(None, "Booking cancelled.")
+    @action(detail=True, methods=['get'], url_path='available-slots')
+    def available_slots(self, request, pk=None):
+        import datetime as dt
+        from apps.core.models import BookingStatus, AppointmentSlotStatus, StoreService
+        from apps.store_erp.availability import compute_availability, get_outlet_timezone
+        booking = self.get_object()
+        if booking.status != BookingStatus.CONFIRMED:
+            return error_response(f"Cannot reschedule a booking that is {booking.status}.", 400)
+        date_str = request.query_params.get('date')
+        tz = get_outlet_timezone(booking.outlet)
+        if date_str:
+            try:
+                the_date = dt.date.fromisoformat(date_str)
+            except ValueError:
+                return error_response("date must be in YYYY-MM-DD format", 400)
+        else:
+            the_date = timezone.localtime(timezone.now(), tz).date()
+
+        active_slots = list(booking.slots.exclude(status=AppointmentSlotStatus.CANCELLED).order_by('slot_start'))
+        first_slot = active_slots[0] if active_slots else booking.slots.order_by('slot_start').first()
+        svc = first_slot.store_service if first_slot and first_slot.store_service_id else None
+        if not svc and booking.outlet and booking.outlet.store_group_id:
+            svc = StoreService.objects.filter(store_group=booking.outlet.store_group_id, is_active_in_store=True).first()
+        if not svc or not booking.outlet:
+            return success_response({"date": the_date.isoformat(), "duration_min": 45, "slots": []})
+
+        total_dur_min = None
+        if booking.booking_start and booking.booking_end and booking.booking_end > booking.booking_start:
+            total_dur_min = max(15, int(round((booking.booking_end - booking.booking_start).total_seconds() / 60)))
+        elif active_slots:
+            total_dur_min = max(
+                15,
+                sum(
+                    max(15, int(round((s.slot_end - s.slot_start).total_seconds() / 60)))
+                    if (s.slot_end and s.slot_start and s.slot_end > s.slot_start) else 30
+                    for s in active_slots
+                ),
+            )
+
+        professional_id = request.query_params.get('professional_id')
+        duration_min, slots = compute_availability(
+            booking.outlet, svc, the_date,
+            professional_id=professional_id,
+            exclude_booking_id=booking.id,
+            duration_override_min=total_dur_min,
+        )
+        return success_response({
+            "date": the_date.isoformat(),
+            "duration_min": duration_min,
+            "slots": [
+                {
+                    "start": s["start"].isoformat(),
+                    "end": s["end"].isoformat(),
+                    "professionals": [{"id": str(p.id), "display_name": p.display_name} for p in s["professionals"]],
+                }
+                for s in slots
+            ],
+        })
     @action(detail=True, methods=['post'])
     def reschedule(self, request, pk=None):
+        from django.db import transaction
         from django.utils.dateparse import parse_datetime
         from apps.core.models import BookingStatus, AppointmentSlotStatus
         from apps.store_erp.booking_engine import reschedule_slot, BookingConflictError, BookingEngineError
+        from apps.store_erp.availability import bump_availability_version
         booking = self.get_object()
         if booking.status != BookingStatus.CONFIRMED:
             return error_response(f"Cannot reschedule a booking that is {booking.status}.", 400)
         new_start = parse_datetime(request.data.get('slot_start') or '')
         if not new_start:
             return error_response("A valid slot_start is required", 400)
-        slot = booking.slots.exclude(status=AppointmentSlotStatus.CANCELLED).order_by('slot_start').first()
-        if not slot:
+        if timezone.is_naive(new_start):
+            new_start = timezone.make_aware(new_start, timezone.get_current_timezone())
+        if new_start <= timezone.now():
+            return error_response("Please choose an upcoming available time slot.", 400)
+        active_slots = list(booking.slots.exclude(status=AppointmentSlotStatus.CANCELLED).order_by('slot_start'))
+        if not active_slots:
             return error_response("This booking has no active slot to reschedule", 400)
+        requested_prof_id = request.data.get('professional_id') or None
         try:
-            reschedule_slot(slot, new_start, actor=request.user)
+            with transaction.atomic():
+                cursor_start = new_start
+                for old_slot in active_slots:
+                    new_slot = reschedule_slot(
+                        old_slot,
+                        cursor_start,
+                        new_professional_id=requested_prof_id,
+                        actor=request.user,
+                        allow_reassign=not bool(requested_prof_id),
+                    )
+                    cursor_start = new_slot.slot_end
+                bump_availability_version(booking.outlet_id)
         except BookingConflictError:
             return error_response("That time is no longer available. Please pick another slot.", 409)
         except BookingEngineError as e:

@@ -561,6 +561,7 @@ class CustomerBookingSerializer(serializers.ModelSerializer):
     review = serializers.SerializerMethodField()
     professional_id = serializers.SerializerMethodField()
     store_id = serializers.SerializerMethodField()
+    primary_service_id = serializers.SerializerMethodField()
     payment = serializers.SerializerMethodField()
     amount = serializers.SerializerMethodField()
     slot_time = serializers.SerializerMethodField()
@@ -570,7 +571,7 @@ class CustomerBookingSerializer(serializers.ModelSerializer):
     class Meta:
         model = Booking
         fields = [
-            'id', 'booking_code', 'outlet', 'outlet_name', 'status', 'booking_start', 'booking_end', 'slots', 'has_review', 'review', 'professional_id', 'store_id',
+            'id', 'booking_code', 'outlet', 'outlet_name', 'status', 'booking_start', 'booking_end', 'slots', 'has_review', 'review', 'professional_id', 'store_id', 'primary_service_id',
             'is_home_service', 'service_address', 'notes', 'on_the_way_at', 'therapist_lat', 'therapist_lng', 'location_updated_at',
             'payment', 'amount', 'slot_time', 'service_name', 'therapist_name',
         ]
@@ -645,8 +646,10 @@ class CustomerBookingSerializer(serializers.ModelSerializer):
                         return [
                             {
                                 "id": f"{first_s.id if first_s else obj.id}-{idx}",
+                                "store_service": str(first_s.store_service_id) if first_s and first_s.store_service_id else None,
                                 "store_service_name": nm,
                                 "price_paise": sub_paise,
+                                "professional": str(first_s.professional_id) if first_s and first_s.professional_id else None,
                                 "professional_name": prof_name,
                                 "status": "scheduled",
                                 "slot_start": obj.booking_start.isoformat() if obj.booking_start else None,
@@ -657,6 +660,10 @@ class CustomerBookingSerializer(serializers.ModelSerializer):
             except Exception:
                 pass
         return CustomerBookingSlotSerializer(active_slots, many=True).data
+    def get_primary_service_id(self, obj):
+        from apps.core.models import AppointmentSlotStatus
+        slot = obj.slots.exclude(status=AppointmentSlotStatus.CANCELLED).order_by('slot_start').first() or obj.slots.first()
+        return str(slot.store_service_id) if slot and slot.store_service_id else None
     def get_store_id(self, obj):
         store = Store.objects.filter(outlet_id=obj.outlet_id).first()
         return store.id if store else None
