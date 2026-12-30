@@ -61,8 +61,7 @@ class IsStoreStaff(BasePermission):
         if (
             request.user.is_superuser or
             request.user.is_staff or
-            getattr(request.user, 'role', None) == Role.MASTER_ADMIN or
-            getattr(request.user, 'email', '') in ['manager@nearbyme.com', 'admin@nearbyme.com']
+            getattr(request.user, 'role', None) == Role.MASTER_ADMIN
         ):
             if not getattr(request.user, 'store_id', None):
                 st = Store.objects.first()
@@ -91,8 +90,7 @@ class IsOutletStaff(BasePermission):
         if request.user and request.user.is_authenticated and (
             request.user.is_superuser or
             request.user.is_staff or
-            request.user.role == Role.MASTER_ADMIN or
-            getattr(request.user, 'email', '') in ['manager@nearbyme.com', 'admin@nearbyme.com']
+            request.user.role == Role.MASTER_ADMIN
         ):
             return True
         return bool(

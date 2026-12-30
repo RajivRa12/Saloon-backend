@@ -1,4 +1,7 @@
+import hashlib
+import hmac
 import logging
+from django.conf import settings
 from rest_framework import viewsets, generics, status
 from rest_framework.views import APIView
 
@@ -659,26 +662,11 @@ class PublicMembershipTierViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated])
     def purchase(self, request, pk=None):
-        tier = self.get_object()
-        import datetime
-        end_date = datetime.date.today() + datetime.timedelta(days=tier.duration_days)
-        membership, _ = CustomerMembership.objects.update_or_create(
-            customer=request.user,
-            tier=tier,
-            defaults={
-                'end_date': end_date,
-                'is_active': True,
-                'is_frozen': False,
-            }
+        """Online membership checkout requires verified Razorpay payment."""
+        return error_response(
+            "Online membership checkout is coming soon. Please activate or pay for VIP memberships at the salon desk.",
+            402,
         )
-        return success_response({
-            "id": str(membership.id),
-            "tier_id": tier.id,
-            "tier_name": tier.name,
-            "discount_percentage": float(tier.discount_percentage),
-            "valid_until": str(end_date),
-            "status": "ACTIVE"
-        }, f"Subscribed to {tier.name} successfully!")
 class CustomerAppointmentViewSet(viewsets.ModelViewSet):
     serializer_class = CustomerAppointmentSerializer
     permission_classes = [IsAuthenticated, IsCustomer]
@@ -1589,8 +1577,19 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
                     )
                     inv_store = store or (outlet.legacy_stores.first() if outlet else None) or Store.objects.first()
                     if inv_store:
-                        payment_mode_raw = str(request.data.get('payment_method', '')).lower()
-                        is_paid = payment_mode_raw in ['online', 'upi', 'paid']
+                        rzp_payment_id = str(request.data.get('razorpay_payment_id') or '').strip()
+                        rzp_signature = str(request.data.get('razorpay_signature') or '').strip()
+                        rzp_order_id = str(request.data.get('razorpay_order_id') or '').strip()
+                        is_paid = False
+                        if rzp_payment_id and rzp_signature and rzp_order_id:
+                            rzp_secret = getattr(settings, 'RAZORPAY_KEY_SECRET', '') or ''
+                            if rzp_secret:
+                                expected_sig = hmac.new(
+                                    rzp_secret.encode(),
+                                    f"{rzp_order_id}|{rzp_payment_id}".encode(),
+                                    hashlib.sha256,
+                                ).hexdigest()
+                                is_paid = hmac.compare_digest(expected_sig, rzp_signature)
                         inv_status = InvoiceStatus.PAID if is_paid else InvoiceStatus.UNPAID
 
                         req_subtotal = request.data.get('subtotal')
@@ -1693,6 +1692,8 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
         booking = self.get_object()
         if booking.status in (BookingStatus.COMPLETED, BookingStatus.CANCELLED, BookingStatus.NO_SHOW):
             return error_response(f"Cannot cancel a booking that is already {booking.status}.", 400)
+        if booking.booking_start and booking.booking_start <= timezone.now():
+            return error_response("Past appointments cannot be cancelled. Please book a new slot instead.", 400)
         reason = (request.data.get('reason') or '').strip()
         booking.status = BookingStatus.CANCELLED
         booking.cancelled_at = timezone.now()
@@ -1714,6 +1715,8 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
         booking = self.get_object()
         if booking.status != BookingStatus.CONFIRMED:
             return error_response(f"Cannot reschedule a booking that is {booking.status}.", 400)
+        if booking.booking_start and booking.booking_start <= timezone.now():
+            return error_response("Past appointments cannot be rescheduled. Please book a new slot.", 400)
         date_str = request.query_params.get('date')
         tz = get_outlet_timezone(booking.outlet)
         if date_str:
@@ -1774,6 +1777,8 @@ class CustomerBookingViewSet(viewsets.ModelViewSet):
         booking = self.get_object()
         if booking.status != BookingStatus.CONFIRMED:
             return error_response(f"Cannot reschedule a booking that is {booking.status}.", 400)
+        if booking.booking_start and booking.booking_start <= timezone.now():
+            return error_response("Past appointments cannot be rescheduled. Please book a new slot.", 400)
         new_start = parse_datetime(request.data.get('slot_start') or '')
         if not new_start:
             return error_response("A valid slot_start is required", 400)

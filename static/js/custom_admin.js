@@ -9,9 +9,41 @@
     return origAddEventListener.call(this, type, listener, options);
   };
 
-  // Inject a compact Calendar Date Picker box (with full month/year popup) on Booking & Invoice changelists.
+  // Inject accessible labels on Django Admin /admin/login/ inputs and a compact Calendar Date Picker on Booking/Invoice changelists.
   document.addEventListener("DOMContentLoaded", function () {
     var path = window.location.pathname || "";
+    if (path.indexOf("/admin/login") !== -1) {
+      var attachLoginLabel = function (input, id, labelText) {
+        if (!input) return;
+        if (!input.id) input.id = id;
+        input.setAttribute("aria-label", labelText);
+        if (!document.querySelector('label[for="' + input.id + '"]')) {
+          var lbl = document.createElement("label");
+          lbl.htmlFor = input.id;
+          lbl.textContent = labelText;
+          lbl.style.display = "block";
+          lbl.style.fontSize = "13px";
+          lbl.style.fontWeight = "600";
+          lbl.style.color = "#343a40";
+          lbl.style.marginBottom = "4px";
+          var group = input.closest ? input.closest(".input-group") : input.parentNode;
+          if (group && group.parentNode) {
+            group.parentNode.insertBefore(lbl, group);
+          }
+        }
+      };
+      attachLoginLabel(
+        document.querySelector('input[name="username"], #id_username'),
+        "id_username",
+        "Email address"
+      );
+      attachLoginLabel(
+        document.querySelector('input[name="password"], #id_password'),
+        "id_password",
+        "Password"
+      );
+      return;
+    }
     var dateField = null;
     if (path.indexOf("/admin/core/booking/") !== -1) {
       dateField = "booking_start";

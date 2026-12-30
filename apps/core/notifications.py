@@ -1,8 +1,10 @@
 import json
+import logging
 import urllib.request
 import urllib.error
 import threading
 
+logger = logging.getLogger(__name__)
 EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send'
 
 def notify_user(user, title, message, notif_type='SYSTEM', data=None):
@@ -14,7 +16,7 @@ def notify_user(user, title, message, notif_type='SYSTEM', data=None):
     try:
         Notification.objects.create(user=user, title=title, message=message, type=notif_type)
     except Exception as e:
-        print(f"Failed to create Notification row: {e}")
+        logger.warning("Failed to create Notification row: %s", e)
 
     token = getattr(user, 'expo_push_token', None)
     if token:
@@ -25,7 +27,7 @@ def notify_user(user, title, message, notif_type='SYSTEM', data=None):
                 daemon=True
             ).start()
         except Exception as e:
-            print(f"Failed to start push notification thread: {e}")
+            logger.warning("Failed to start push notification thread: %s", e)
 
 def send_expo_push_notification(token, title, body, data=None):
     if not token or not token.startswith("ExponentPushToken"):
@@ -53,5 +55,5 @@ def send_expo_push_notification(token, title, body, data=None):
         response_data = json.loads(response.read().decode('utf-8'))
         return True
     except Exception as e:
-        print(f"Failed to send Expo push notification: {e}")
+        logger.warning("Failed to send Expo push notification: %s", e)
         return False

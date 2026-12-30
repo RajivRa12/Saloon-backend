@@ -1040,22 +1040,19 @@ class DashboardViewSet(viewsets.ViewSet):
         yesterday = today - datetime.timedelta(days=1)
         user = request.user
 
-        # Resolve store & outlet taking X-Store-Id into account
-        store_id = request.headers.get('X-Store-Id') or request.META.get('HTTP_X_STORE_ID')
-        store = None
-        if store_id:
-            try:
-                from apps.core.models import Store
-                store = Store.objects.filter(id=int(store_id)).select_related('outlet').first()
-            except Exception:
-                pass
-        if not store:
-            store = getattr(user, 'store', None) or (user.outlet.legacy_stores.first() if getattr(user, 'outlet', None) else None)
+        # Resolve store & outlet via permission-validated user bindings (resolve_brand_owner_store already verified X-Store-Id)
+        store = getattr(user, 'store', None) or (user.outlet.legacy_stores.first() if getattr(user, 'outlet', None) else None)
+        if not store and (user.is_superuser or getattr(user, 'role', None) == 'MASTER_ADMIN'):
+            store_id = request.headers.get('X-Store-Id') or request.META.get('HTTP_X_STORE_ID')
+            if store_id:
+                try:
+                    from apps.core.models import Store
+                    store = Store.objects.filter(id=int(store_id)).select_related('outlet').first()
+                except Exception:
+                    pass
         outlet = getattr(store, 'outlet', None) or getattr(user, 'outlet', None)
         if not store and outlet and hasattr(outlet, 'legacy_stores'):
             store = outlet.legacy_stores.first()
-        if not store:
-            store = Store.objects.first()
         if not outlet and store:
             outlet = getattr(store, 'outlet', None)
 
@@ -1534,32 +1531,30 @@ class ERPCouponViewSet(viewsets.ModelViewSet):
         if not store and outlet:
             store = outlet.legacy_stores.first() if hasattr(outlet, 'legacy_stores') else None
 
-        from django.db.models import Q
         if store:
-            return Coupon.objects.filter(Q(store=store) | Q(store__isnull=True)).order_by('-created_at')
-        return Coupon.objects.all().order_by('-created_at')
+            return Coupon.objects.filter(store=store).order_by('-created_at')
+        if user.is_superuser or getattr(user, 'role', None) == 'MASTER_ADMIN':
+            return Coupon.objects.all().order_by('-created_at')
+        return Coupon.objects.none()
 
     def perform_create(self, serializer):
+        user = self.request.user
         is_global = bool(self.request.data.get('is_global') or self.request.data.get('all_stores'))
-        if is_global:
+        if is_global and (user.is_superuser or getattr(user, 'role', None) == 'MASTER_ADMIN'):
             serializer.save(store=None)
             return
-        user = self.request.user
         store = getattr(user, 'store', None)
         outlet = getattr(user, 'outlet', None)
         if not store and outlet:
             store = outlet.legacy_stores.first() if hasattr(outlet, 'legacy_stores') else None
-        if not store:
-            from apps.core.models import Store
-            store = Store.objects.first()
         serializer.save(store=store)
 
     def perform_update(self, serializer):
+        user = self.request.user
         is_global = self.request.data.get('is_global')
-        if is_global is True:
+        if is_global is True and (user.is_superuser or getattr(user, 'role', None) == 'MASTER_ADMIN'):
             serializer.save(store=None)
         elif is_global is False and not serializer.instance.store:
-            user = self.request.user
             store = getattr(user, 'store', None)
             serializer.save(store=store)
         else:
@@ -1790,6 +1785,12 @@ class WaitlistViewSet(viewsets.ModelViewSet):
             qs = qs.filter(store=user.store)
         elif user.outlet_id:
             qs = qs.filter(outlet_id=user.outlet_id)
+        from apps.core.models import WaitlistStatus
+        today_local = timezone.localdate()
+        qs.filter(
+            preferred_date__lt=today_local,
+            status__in=[WaitlistStatus.WAITING, WaitlistStatus.NOTIFIED],
+        ).update(status=WaitlistStatus.CANCELLED)
         return qs.order_by('-created_at')
 
     def create(self, request, *args, **kwargs):
@@ -3181,25 +3182,28 @@ class QueueViewSet(viewsets.ModelViewSet):
             return user.outlet
         if getattr(user, 'store', None) and getattr(user.store, 'outlet', None):
             return user.store.outlet
-        store_id = self.request.headers.get('X-Store-Id') or self.request.META.get('HTTP_X_STORE_ID')
-        if store_id:
-            st = Store.objects.filter(id=store_id).select_related('outlet').first()
-            if st and st.outlet:
-                return st.outlet
         if getattr(user, 'outlet_id', None):
             o = Outlet.objects.filter(id=user.outlet_id).first()
             if o:
                 return o
-        return Outlet.objects.first()
+        return None
 
     def get_queryset(self):
         outlet = self._resolve_outlet()
         qs = QueueEntry.objects.all()
         if outlet:
             qs = qs.filter(outlet=outlet)
+        start_of_today = timezone.make_aware(
+            datetime.datetime.combine(timezone.localdate(), datetime.time.min),
+            timezone.get_current_timezone(),
+        )
+        qs.filter(
+            checked_in_at__lt=start_of_today,
+            status__in=[QueueEntryStatus.WAITING, QueueEntryStatus.CALLED],
+        ).update(status=QueueEntryStatus.NO_SHOW)
         qs = qs.select_related('customer', 'store_service', 'professional')
         if self.action == 'list':
-            qs = qs.filter(status__in=self.ACTIVE_STATUSES)
+            qs = qs.filter(status__in=self.ACTIVE_STATUSES, checked_in_at__gte=start_of_today)
         return qs
 
     def _position_and_wait_context(self, entries):

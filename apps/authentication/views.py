@@ -72,7 +72,7 @@ class RegisterView(generics.CreateAPIView):
 OTP_TTL_MINUTES = 5
 OTP_RESEND_COOLDOWN_SECONDS = 30
 MAX_OTP_ATTEMPTS = 5
-PILOT_MODE = os.environ.get('PILOT_MODE', 'True').lower() in ('true', '1', 'yes')
+PILOT_MODE = os.environ.get('PILOT_MODE', 'False').lower() in ('true', '1', 'yes')
 PILOT_DEMO_OTP = os.environ.get('PILOT_DEMO_OTP', '123456')
 
 def _hash_otp(phone_e164, code):
@@ -162,14 +162,14 @@ class RequestOTPView(APIView):
             send_otp_sms(phone_e164, code)
         except SMSNotConfigured:
             if settings.DEBUG:
-                print(f"[OTP DEV] {phone_e164} -> {code} (expires in {OTP_TTL_MINUTES}m)")
+                logger.debug(f"[OTP DEV] {phone_e164} -> {code} (expires in {OTP_TTL_MINUTES}m)")
                 payload["dev_otp"] = code
                 return Response(payload, status=200)
             logger.error("SMS service is not configured in production.")
             return Response({"message": "SMS delivery service is not configured. Please contact support."}, status=503)
         except SMSDeliveryError as e:
             if settings.DEBUG:
-                print(f"[SMS FAILED DEV] Falling back to dev_otp in DEBUG mode. Error: {e}")
+                logger.warning(f"[SMS FAILED DEV] Falling back to dev_otp in DEBUG mode. Error: {e}")
                 payload["dev_otp"] = code
                 return Response(payload, status=200)
             logger.error(f"Failed to send SMS to {phone_e164}: {e}")

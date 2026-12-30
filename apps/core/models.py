@@ -1348,6 +1348,15 @@ class City(models.Model):
         db_table = 'city'
         verbose_name_plural = 'cities'
         ordering = ['name']
+        constraints = [
+            models.UniqueConstraint(fields=['name', 'state'], name='unique_city_name_state'),
+        ]
+    def save(self, *args, **kwargs):
+        if self.name:
+            self.name = self.name.strip()
+        if self.state:
+            self.state = self.state.strip()
+        super().save(*args, **kwargs)
     def __str__(self):
         return f"{self.name}, {self.state}"
 class Zone(models.Model):
