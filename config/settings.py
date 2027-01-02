@@ -156,15 +156,15 @@ STORAGES = {
 }
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 JAZZMIN_SETTINGS = {
-    "site_title": "MyTurn Admin",
-    "site_header": "MyTurn.",
-    "site_brand": "MyTurn ERP",
-    "welcome_sign": "Welcome to MyTurn Staff & ERP Admin",
-    "copyright": "MyTurn",
+    "site_title": "Lookal Admin",
+    "site_header": "Lookal",
+    "site_brand": "Lookal ERP",
+    "welcome_sign": "Welcome to Lookal Staff & ERP Admin",
+    "copyright": "Lookal",
     "search_model": ["core.User", "core.Store"],
-    "site_logo": "img/nearbyme_logo.svg",
-    "login_logo": "img/nearbyme_logo.svg",
-    "site_icon": "img/nearbyme_logo.svg",
+    "site_logo": "img/lookal-icon.svg",
+    "login_logo": "img/lookal-logo-primary.svg",
+    "site_icon": "img/lookal-icon.svg",
     "show_ui_builder": False,
     "custom_css": "css/custom_admin.css",
     "custom_js": "js/custom_admin.js",
@@ -319,6 +319,6 @@ EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'True').lower() in ('true', '1')
 EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
 EMAIL_TIMEOUT = int(os.environ.get('EMAIL_TIMEOUT', 12))
-DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER or 'MyTurn <myturns.official@gmail.com>')
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER or 'Lookal <myturns.official@gmail.com>')
 
 

@@ -37,8 +37,8 @@ from .models import (
     InsurancePartner, MarketplaceProduct, TrainingCourse,
     StorePublicProfile, CityMarketplaceFlag, OnlinePayment, QueueEntry, SlotHold, CustomerFavourite,
 )
-admin.site.site_header = "MyTurn Master Admin"
-admin.site.site_title = "MyTurn Master Admin"
+admin.site.site_header = "Lookal Master Admin"
+admin.site.site_title = "Lookal Master Admin"
 admin.site.index_title = "Platform Operations & Governance Portal"
 
 

@@ -118,9 +118,9 @@ class RequestOTPView(APIView):
             else:
                 try:
                     send_mail(
-                        subject="Your MyTurn verification code",
-                        message=f"Your MyTurn verification code is {code}. It expires in {OTP_TTL_MINUTES} minutes.",
-                        from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'MyTurn <myturns.official@gmail.com>'),
+                        subject="Your Lookal verification code",
+                        message=f"Your Lookal verification code is {code}. It expires in {OTP_TTL_MINUTES} minutes.",
+                        from_email=getattr(settings, 'DEFAULT_FROM_EMAIL', 'Lookal <myturns.official@gmail.com>'),
                         recipient_list=[raw_email],
                         fail_silently=False,
                     )

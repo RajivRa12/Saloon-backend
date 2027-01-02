@@ -413,7 +413,7 @@ class InvoiceViewSet(viewsets.ModelViewSet):
             pass
 
         # 3. Gather invoice details for the email
-        store_name = invoice.store.name if invoice.store else "MyTurn Partner"
+        store_name = invoice.store.name if invoice.store else "Lookal Partner"
         outlet_name = invoice.outlet.name if invoice.outlet else store_name
         outlet_address = getattr(invoice.outlet, 'address', '') if invoice.outlet else ''
         outlet_phone = getattr(invoice.outlet, 'phone', '') if invoice.outlet else ''
@@ -587,7 +587,7 @@ class InvoiceViewSet(viewsets.ModelViewSet):
             <td style="background-color:#FAFAFA;border-top:1px solid #E5E7EB;padding:24px 32px;text-align:center;">
               <p style="margin:0;font-size:13px;font-weight:600;color:#374151;">Thank you for your visit!</p>
               <p style="margin:4px 0 0 0;font-size:12px;color:#6B7280;">We hope you had a relaxing and wonderful experience at {outlet_name}.</p>
-              <p style="margin:16px 0 0 0;font-size:11px;color:#9CA3AF;">Powered by MyTurn · Digital Invoice System</p>
+              <p style="margin:16px 0 0 0;font-size:11px;color:#9CA3AF;">Powered by Lookal · Digital Invoice System</p>
             </td>
           </tr>
         </table>
@@ -621,7 +621,7 @@ Payment Summary:
 {payments_summary_text}
 
 Thank you for visiting {outlet_name}!
-Powered by MyTurn
+Powered by Lookal
         """.strip()
 
         # 5. Send Email via Django Mail
@@ -2020,7 +2020,69 @@ class CustomerCRMViewSet(viewsets.ModelViewSet):
         return success_response(serializer.data, "Customer created successfully", 201)
     def update(self, request, *args, **kwargs):
         user = self.get_object()
-        from apps.core.models import CustomerProfile
+        from apps.core.models import CustomerProfile, GlobalCustomer, normalize_e164
+
+        user_changed = []
+        raw_full = request.data.get('full_name')
+        if raw_full is None:
+            raw_full = request.data.get('name')
+        if raw_full is not None:
+            clean_full = str(raw_full).strip()
+            parts = clean_full.split(' ', 1) if clean_full else ['', '']
+            user.first_name = parts[0]
+            user.last_name = parts[1] if len(parts) > 1 else ''
+            user_changed.extend(['first_name', 'last_name'])
+        else:
+            if 'first_name' in request.data:
+                user.first_name = str(request.data.get('first_name') or '').strip()
+                user_changed.append('first_name')
+            if 'last_name' in request.data:
+                user.last_name = str(request.data.get('last_name') or '').strip()
+                user_changed.append('last_name')
+
+        old_phone = user.phone
+        old_email = user.email
+
+        if 'phone' in request.data:
+            raw_phone = str(request.data.get('phone') or '').strip()
+            new_phone = normalize_e164(raw_phone) if raw_phone else None
+            if new_phone and User.objects.filter(phone=new_phone).exclude(pk=user.pk).exists():
+                return error_response("Another user already has this phone number.", 400)
+            user.phone = new_phone
+            user_changed.append('phone')
+
+        if 'email' in request.data:
+            raw_email = str(request.data.get('email') or '').strip().lower()
+            if raw_email:
+                if User.objects.filter(email__iexact=raw_email).exclude(pk=user.pk).exists():
+                    return error_response("Another user already has this email address.", 400)
+                user.email = raw_email
+                user_changed.append('email')
+
+        if user_changed:
+            user.save(update_fields=list(dict.fromkeys(user_changed)))
+            gc = None
+            if old_phone:
+                gc = GlobalCustomer.objects.filter(phone_e164=old_phone).first()
+            if not gc and old_email:
+                gc = GlobalCustomer.objects.filter(email__iexact=old_email).first()
+            if gc:
+                gc_changed = []
+                new_full_name = f"{user.first_name} {user.last_name}".strip()
+                if new_full_name and gc.name != new_full_name:
+                    gc.name = new_full_name
+                    gc_changed.append('name')
+                if user.email and '@phone.nearbyme.local' not in user.email and '@guest.nearbyme.local' not in user.email:
+                    if gc.email != user.email:
+                        gc.email = user.email
+                        gc_changed.append('email')
+                if user.phone and not GlobalCustomer.objects.filter(phone_e164=user.phone).exclude(pk=gc.pk).exists():
+                    if gc.phone_e164 != user.phone:
+                        gc.phone_e164 = user.phone
+                        gc_changed.append('phone_e164')
+                if gc_changed:
+                    gc.save(update_fields=gc_changed)
+
         profile, _ = CustomerProfile.objects.get_or_create(user=user)
         fields = ['birthday', 'anniversary', 'preferred_timing', 'allergies', 'skin_type', 'hair_type', 'medical_notes', 'preferred_products']
         for field in fields:
@@ -2029,8 +2091,13 @@ class CustomerCRMViewSet(viewsets.ModelViewSet):
                 if val == "":
                     val = None
                 setattr(profile, field, val)
+        if 'notes' in request.data and 'medical_notes' not in request.data:
+            val = request.data.get('notes')
+            profile.medical_notes = None if val == "" else val
         profile.save()
-        return success_response(self.get_serializer(user).data, "Profile updated successfully")
+
+        context = self.get_serializer_context()
+        return success_response(self.get_serializer(user, context=context).data, "Customer updated successfully")
     def get_object(self):
         user = super().get_object()
         store = self.request.user.store

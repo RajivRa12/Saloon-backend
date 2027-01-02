@@ -321,3 +321,16 @@ label {
     word-break: normal !important;
     overflow-wrap: break-word !important;
 }
+
+.login-logo img {
+    max-height: 62px !important;
+    width: auto !important;
+    object-fit: contain;
+}
+
+.brand-link .brand-image {
+    max-height: 32px !important;
+    width: 32px !important;
+    border-radius: 7px !important;
+    box-shadow: none !important;
+}

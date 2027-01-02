@@ -340,7 +340,7 @@ class MasterAdminLoginView(generics.GenericAPIView):
                 {
                     "success": False,
                     "error_code": "FORBIDDEN_NON_INTERNAL_USER",
-                    "message": "Access Denied: Master Admin is a control panel restricted exclusively to MyTurn internal operational staff."
+                    "message": "Access Denied: Master Admin is a control panel restricted exclusively to Lookal internal operational staff."
                 },
                 status=status.HTTP_403_FORBIDDEN
             )
@@ -359,7 +359,7 @@ class MasterAdminLoginView(generics.GenericAPIView):
                 payload["totp_secret"] = internal_user.totp_secret
                 payload["qr_uri"] = totp.provisioning_uri(
                     name=internal_user.email,
-                    issuer_name="MyTurn Master Admin"
+                    issuer_name="Lookal Master Admin"
                 )
             return Response(payload, status=status.HTTP_200_OK)
         clean_code = str(totp_code).strip()

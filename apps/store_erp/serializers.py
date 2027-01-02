@@ -379,6 +379,7 @@ class CustomerCRMDataSerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
     customer_code = serializers.SerializerMethodField()
     crm_profile = CustomerProfileSerializer(read_only=True)
+    notes = serializers.SerializerMethodField()
     loyalty_points = serializers.IntegerField(read_only=True)
     total_visits = serializers.SerializerMethodField()
     total_spend = serializers.SerializerMethodField()
@@ -503,11 +504,18 @@ class CustomerCRMDataSerializer(serializers.ModelSerializer):
         return None
     def get_customer_code(self, obj):
         return f"CUST-{obj.id:06d}"
+
+    def get_notes(self, obj):
+        try:
+            return obj.crm_profile.medical_notes or ""
+        except Exception:
+            return ""
+
     class Meta:
         model = User
         fields = [
             'id', 'customer_code', 'name', 'first_name', 'last_name', 'email', 'phone',
-            'loyalty_points', 'crm_profile',
+            'loyalty_points', 'crm_profile', 'notes',
             'total_visits', 'total_spend', 'average_spend',
             'outstanding_balance', 'favorite_therapist_name',
             'active_membership', 'visits'
