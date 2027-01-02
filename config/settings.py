@@ -34,10 +34,6 @@ CSRF_TRUSTED_ORIGINS = [
     'https://therapist.sancharitribe.com',
     'https://sancharitribe.com',
     'https://os44ok800w8kkkkks4wwcs0s.93.127.185.74.sslip.io',
-    'http://localhost:3000',
-    'http://localhost:8080',
-    'http://127.0.0.1:8000',
-    'http://localhost:8000',
 ]
 RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '')
 RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '')
@@ -246,13 +242,6 @@ CORS_ALLOWED_ORIGINS = [
     'https://store.sancharitribe.com',
     'https://therapist.sancharitribe.com',
     'https://os44ok800w8kkkkks4wwcs0s.93.127.185.74.sslip.io',
-    'http://localhost:3000',
-    'http://localhost:4000',
-    'http://localhost:8080',
-    'http://127.0.0.1:3000',
-    'http://127.0.0.1:4000',
-    'http://127.0.0.1:8000',
-    'http://127.0.0.1:8080',
 ]
 CORS_ALLOWED_ORIGIN_REGEXES = [
     r"^https://.*\.sancharitribe\.com$",
